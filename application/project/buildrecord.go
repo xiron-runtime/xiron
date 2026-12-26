@@ -191,9 +191,12 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 	if err != nil {
 		return fmt.Errorf("snapshot artifact references before build publication: %w", err)
 	}
-	beforeSet := make(map[string]struct{}, len(before))
+	type referenceKey struct {
+		kind, owner, digest string
+	}
+	beforeSet := make(map[referenceKey]struct{}, len(before))
 	for _, ref := range before {
-		beforeSet[string(ref.Kind) + "\\x00" + ref.Owner + "\\x00" + ref.Digest] = struct{}{}
+		beforeSet[referenceKey{kind: string(ref.Kind), owner: ref.Owner, digest: ref.Digest}] = struct{}{}
 	}
 	published := false
 	defer func() {
@@ -207,7 +210,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 			return
 		}
 		for _, ref := range after {
-			key := string(ref.Kind) + "\\x00" + ref.Owner + "\\x00" + ref.Digest
+			key := referenceKey{kind: string(ref.Kind), owner: ref.Owner, digest: ref.Digest}
 			if _, existed := beforeSet[key]; existed || ref.Kind != artifact.ReferenceBuildArtifact {
 				continue
 			}

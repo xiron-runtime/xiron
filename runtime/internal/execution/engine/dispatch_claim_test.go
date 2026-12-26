@@ -22,6 +22,7 @@ type claimCommitter struct {
 	available map[string]bool
 	claimed   map[string]bool
 	renewals  chan struct{}
+	renewErr  error
 }
 
 func newClaimCommitter() *claimCommitter {
@@ -35,7 +36,7 @@ func (c *claimCommitter) RenewDispatchIntent(context.Context, core.ID, core.ID, 
 		default:
 		}
 	}
-	return nil
+	return c.renewErr
 }
 
 func claimKey(executionID, capabilityID, attemptID core.ID) string {
@@ -89,11 +90,12 @@ type gatedRuntime struct {
 	mu      sync.Mutex
 	calls   int
 	started chan struct{}
-	release chan struct{}
+	release   chan struct{}
+	cancelled chan error
 }
 
 func newGatedRuntime() *gatedRuntime {
-	return &gatedRuntime{started: make(chan struct{}, 8), release: make(chan struct{})}
+	return &gatedRuntime{started: make(chan struct{}, 8), release: make(chan struct{}), cancelled: make(chan error, 1)}
 }
 
 func (r *gatedRuntime) Execute(ctx context.Context, _ contracts.ExecutionContext) (contracts.CapabilityOutcome, error) {
@@ -108,6 +110,7 @@ func (r *gatedRuntime) Execute(ctx context.Context, _ contracts.ExecutionContext
 	case <-r.release:
 		return contracts.CapabilityOutcome{Result: map[string]any{}}, nil
 	case <-ctx.Done():
+		r.cancelled <- ctx.Err()
 		return contracts.CapabilityOutcome{}, ctx.Err()
 	}
 }
@@ -337,4 +340,61 @@ func TestEngineRenewsDispatchLeaseDuringLongRunningInvocation(t *testing.T) {
 		t.Fatalf("invocations = %d, want 1 while lease renewal is active", got)
 	}
 	close(runtime.release)
+}
+
+
+// TestEngineCancelsInvocationWhenLeaseRenewalFails ensures a worker never
+// continues executing after it can no longer prove ownership of its durable
+// dispatch intent. A failed heartbeat must cancel the runtime context promptly.
+func TestEngineCancelsInvocationWhenLeaseRenewalFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := event.NewBus()
+	store := exec.NewMemoryStore()
+	scopes := exec.NewScopeRegistry(ctx)
+	runtime := newGatedRuntime()
+	committer := newClaimCommitter()
+	committer.renewErr = context.DeadlineExceeded
+
+	engineInstance, err := NewExecutorEngine(
+		bus, singleRuntimeRegistry{runtime: runtime}, store, scopes, 2, time.Second,
+		WithTransitionCommitter(committer), WithDispatchLease(60*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("New engine: %v", err)
+	}
+	execution, err := exec.NewExecution(claimBlueprint("cap"), core.NewID("corr_"), "inst_1", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := store.Add(ctx, execution); err != nil {
+		t.Fatalf("store.Add: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	input := execution.Params("cap")
+	if err := execution.MarkCapabilityReady("cap", input); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer.allow(execution.ID, "cap", attemptID)
+	go func() { _ = engineInstance.Run(ctx) }()
+	if err := bus.Publish(ctx, event.New(event.CapabilityReady, execution.ID, execution.CorrelationID, "cap", event.CapabilityReadyPayload{Params: input})); err != nil {
+		t.Fatalf("publish CapabilityReady: %v", err)
+	}
+	select {
+	case <-runtime.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("capability did not start")
+	}
+	select {
+	case err := <-runtime.cancelled:
+		if err == nil {
+			t.Fatal("invocation context was cancelled without an error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("invocation continued after lease renewal failed")
+	}
 }

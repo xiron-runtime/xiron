@@ -259,7 +259,9 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	if err := confirmDispatchOwnership(invocationCtx); err != nil {
 		return
 	}
-	if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
+	if err := execution.RunTransition(func() error {
+		return execution.MarkCapabilityRunning(capabilityID)
+	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
@@ -374,7 +376,9 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	if err := confirmDispatchOwnership(invocationCtx); err != nil {
 		return
 	}
-	if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
+	if err := execution.RunTransition(func() error {
+		return execution.MarkCapabilityCompleted(capabilityID, output)
+	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
@@ -660,7 +664,12 @@ func (e *ExecutorEngine) invocationContext(ctx context.Context, execution *exec.
 // the cancelled scope would race the cancellation against delivery and could
 // drop the terminal event.
 func (e *ExecutorEngine) publishFailure(ctx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
-	if !execution.MarkCapabilityFailed(capabilityID, err) {
+	changed := false
+	_ = execution.RunTransition(func() error {
+		changed = execution.MarkCapabilityFailed(capabilityID, err)
+		return nil
+	})
+	if !changed {
 		return
 	}
 	_ = e.bus.Publish(ctx, event.New(event.CapabilityFailed, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityFailedPayload{Message: err.Error()}))
@@ -692,7 +701,12 @@ func (e *ExecutorEngine) publishStopped(ctx, scopeCtx context.Context, execution
 		e.publishFailure(ctx, execution, capabilityID, err)
 		return
 	}
-	if !execution.MarkCapabilityCancelled(capabilityID, err) {
+	changed := false
+	_ = execution.RunTransition(func() error {
+		changed = execution.MarkCapabilityCancelled(capabilityID, err)
+		return nil
+	})
+	if !changed {
 		return
 	}
 	_ = e.bus.Publish(ctx, event.New(event.CapabilityCancelled, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCancelledPayload{Message: err.Error()}))

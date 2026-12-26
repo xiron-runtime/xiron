@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 const executorsFile = "executors.json"
@@ -94,6 +95,7 @@ func writeExecutorsFileAtomically(path string, data []byte) error {
 	if err := f.Sync(); err != nil { _ = f.Close(); return err }
 	if err := f.Close(); err != nil { return err }
 	if err := os.Rename(tmp, path); err != nil { return err }
+	if runtime.GOOS == "windows" { return nil }
 	d, err := os.Open(dir)
 	if err != nil { return err }
 	syncErr := d.Sync()

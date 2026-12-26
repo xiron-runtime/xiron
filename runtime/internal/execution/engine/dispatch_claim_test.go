@@ -428,3 +428,30 @@ func TestRenewDispatchLeaseDoesNotRetryLostOwnership(t *testing.T) {
 		t.Fatalf("renew attempts = %d, want 1 for terminal ownership loss", calls)
 	}
 }
+
+func TestRenewDispatchLeaseStopsInFlightRenewalOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- renewDispatchLease(ctx, time.Second, func(renewCtx context.Context) error {
+			close(started)
+			<-renewCtx.Done()
+			return renewCtx.Err()
+		})
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("renewal did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("renewDispatchLease error = %v, want context cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight renewal did not stop after parent cancellation")
+	}
+}

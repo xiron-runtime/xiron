@@ -488,7 +488,7 @@ func renewDispatchLease(ctx context.Context, interval time.Duration, renew func(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(interval, 5*time.Second))
+		renewCtx, cancel := context.WithTimeout(ctx, min(interval, 5*time.Second))
 		err := renew(renewCtx)
 		cancel()
 		if err == nil {

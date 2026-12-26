@@ -87,9 +87,9 @@ func (c *claimCommitter) ClaimFencingByOwner(context.Context, string) error {
 // gatedRuntime blocks inside Execute until the test releases it and counts every
 // invocation, so a duplicate dispatch is observable as a second call.
 type gatedRuntime struct {
-	mu      sync.Mutex
-	calls   int
-	started chan struct{}
+	mu        sync.Mutex
+	calls     int
+	started   chan struct{}
 	release   chan struct{}
 	cancelled chan error
 }
@@ -340,7 +340,6 @@ func TestEngineRenewsDispatchLeaseDuringLongRunningInvocation(t *testing.T) {
 	}
 	close(runtime.release)
 }
-
 
 // TestEngineCancelsInvocationWhenLeaseRenewalFails ensures a worker never
 // continues executing after it can no longer prove ownership of its durable

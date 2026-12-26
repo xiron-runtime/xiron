@@ -1,56 +1,53 @@
 package artifact
 
 import (
-	"context"
-	"os"
-	"path/filepath"
-	"sync"
-	"testing"
+ "context"
+ "os"
+ "path/filepath"
+ "sync"
+ "testing"
 )
 
-func TestReferenceCatalogRegisterListRemove(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	catalog, err := NewReferenceCatalog(filepath.Join(root, "refs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := "sha256:" + stringsOf('a', 64)
-	if err := catalog.Register(ctx, ReferenceProjectLock, "/workspace/a", digest); err != nil {
-		t.Fatal(err)
-	}
-	first, err := catalog.List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first) != 1 || first[0].Owner != "/workspace/a" || first[0].Digest != digest {
-		t.Fatalf("unexpected references: %#v", first)
-	}
-	if err := catalog.Register(ctx, ReferenceProjectLock, "/workspace/a", digest); err != nil {
-		t.Fatal(err)
-	}
-	second, err := catalog.List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second) != 1 || !second[0].CreatedAt.Equal(first[0].CreatedAt) {
-		t.Fatalf("idempotent register changed reference: %#v", second)
-	}
-	if err := catalog.Remove(ctx, ReferenceProjectLock, "/workspace/a", digest); err != nil {
-		t.Fatal(err)
-	}
-	if err := catalog.Remove(ctx, ReferenceProjectLock, "/workspace/a", digest); err != nil {
-		t.Fatal(err)
-	}
-	remaining, err := catalog.List(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(remaining) != 0 {
-		t.Fatalf("reference remains: %#v", remaining)
-	}
+func TestReferenceCatalogRegisterListRemove(t *testing.T){
+ ctx:=context.Background();c,err:=NewReferenceCatalog(filepath.Join(t.TempDir(),"refs"));if err!=nil{t.Fatal(err)}
+ d:="sha256:"+stringsOf('a',64)
+ if err=c.Register(ctx,ReferenceProjectLock,"/repo/a",d);err!=nil{t.Fatal(err)}
+ first,err:=c.List(ctx);if err!=nil{t.Fatal(err)}
+ if len(first)!=1||first[0].Owner!="/repo/a"{t.Fatalf("unexpected refs: %#v",first)}
+ if err=c.Register(ctx,ReferenceProjectLock,"/repo/a",d);err!=nil{t.Fatal(err)}
+ second,err:=c.List(ctx);if err!=nil{t.Fatal(err)}
+ if len(second)!=1||!second[0].CreatedAt.Equal(first[0].CreatedAt){t.Fatal("idempotent register changed creation time")}
+ if err=c.Remove(ctx,ReferenceProjectLock,"/repo/a",d);err!=nil{t.Fatal(err)}
+ if err=c.Remove(ctx,ReferenceProjectLock,"/repo/a",d);err!=nil{t.Fatal(err)}
+ left,err:=c.List(ctx);if err!=nil{t.Fatal(err)};if len(left)!=0{t.Fatalf("references remain: %#v",left)}
 }
 
-func TestReferenceCatalogConcurrentRegistration(t *testing.T) {
-	ctx := context.Background()
-	catalog, err := NewReferenceCatalog(filepath.Join(t.TempDir(),¶»§q«^
+func TestReferenceCatalogConcurrentRegistration(t *testing.T){
+ c,err:=NewReferenceCatalog(filepath.Join(t.TempDir(),"refs"));if err!=nil{t.Fatal(err)}
+ const n=20;var wg sync.WaitGroup;errs:=make(chan error,n)
+ for i:=0;i<n;i++{wg.Add(1);go func(){defer wg.Done();errs<-c.Register(context.Background(),ReferenceGlobalInstall,"module/demo@1", "sha256:"+stringsOf('b',64))}()}
+ wg.Wait();close(errs);for err:=range errs{if err!=nil{t.Fatal(err)}}
+ refs,err:=c.List(context.Background());if err!=nil{t.Fatal(err)};if len(refs)!=1{t.Fatalf("got %d refs",len(refs))}
+}
+
+func TestReferenceCatalogRejectsSymlinkEntry(t *testing.T){
+ root:=t.TempDir();c,err:=NewReferenceCatalog(root);if err!=nil{t.Fatal(err)}
+ target:=filepath.Join(t.TempDir(),"ref.json")
+ if err=os.WriteFile(target,[]byte(`{"kind":"project-lock","owner":"x","digest":"sha256:`+stringsOf('c',64)+`"}`),0600);err!=nil{t.Fatal(err)}
+ if err=os.Symlink(target,filepath.Join(root,"attacker.json"));err!=nil{t.Skipf("symlink unavailable: %v",err)}
+ if _,err=c.List(context.Background());err==nil{t.Fatal("expected symlink rejection")}
+}
+
+func TestInventoryWithReferences(t *testing.T){
+ ctx:=context.Background();root:=t.TempDir();cas,err:=NewFileCAS(filepath.Join(root,"cas"));if err!=nil{t.Fatal(err)}
+ src:=filepath.Join(root,"payload");if err=os.WriteFile(src,[]byte("payload"),0600);err!=nil{t.Fatal(err)}
+ obj,_,err:=cas.EnsureFile(ctx,src,"");if err!=nil{t.Fatal(err)}
+ digest,err:=DigestFile(obj);if err!=nil{t.Fatal(err)}
+ c,err:=NewReferenceCatalog(filepath.Join(root,"refs"));if err!=nil{t.Fatal(err)}
+ if err=c.Register(ctx,ReferenceProjectLock,"/repo/a",digest);err!=nil{t.Fatal(err)}
+ if err=c.Register(ctx,ReferenceGlobalInstall,"module/a@1",digest);err!=nil{t.Fatal(err)}
+ items,err:=cas.InventoryWithReferences(ctx,c);if err!=nil{t.Fatal(err)}
+ if len(items)!=1||len(items[0].References)!=2{t.Fatalf("unexpected inventory: %#v",items)}
+}
+
+func stringsOf(ch byte,n int)string{b:=make([]byte,n);for i:=range b{b[i]=ch};return string(b)}

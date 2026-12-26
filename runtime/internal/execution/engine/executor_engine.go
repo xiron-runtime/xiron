@@ -61,6 +61,7 @@ type ExecutorEngine struct {
 	// detachedDrainTimeout is how much of it a detached task may spend running
 	// after the instance stops accepting new work.
 	detachedDrainTimeout time.Duration
+	dispatchLease        time.Duration
 }
 
 // Option configures a ExecutorEngine at construction time.
@@ -88,6 +89,14 @@ func WithOwner(id string) Option {
 
 // WithLeaseRevision binds durable dispatch mutations to the manager's fencing
 // epoch, which remains stable across lease renewals.
+func WithDispatchLease(lease time.Duration) Option {
+	return func(e *ExecutorEngine) {
+		if lease > 0 {
+			e.dispatchLease = lease
+		}
+	}
+}
+
 func WithLeaseRevision(revision uint64) Option {
 	return func(e *ExecutorEngine) {
 		e.ownerRevision = revision
@@ -126,6 +135,9 @@ func NewExecutorEngine(bus contracts.EventBus, registry contracts.ExecutorRegist
 	e.ready = ready
 	e.semaphore = make(chan struct{}, maxConcurrency)
 	e.detachedDrainTimeout = detachedDrainTimeout
+	if e.dispatchLease <= 0 {
+		e.dispatchLease = DefaultDispatchLease
+	}
 	return e, nil
 }
 
@@ -366,7 +378,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	}
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
-	lease := DefaultDispatchLease
+	lease := e.dispatchLease
 	if policy.timeout > 0 {
 		lease += policy.timeout
 	}

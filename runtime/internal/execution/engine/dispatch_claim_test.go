@@ -21,10 +21,21 @@ type claimCommitter struct {
 	mu        sync.Mutex
 	available map[string]bool
 	claimed   map[string]bool
+	renewals  chan struct{}
 }
 
 func newClaimCommitter() *claimCommitter {
 	return &claimCommitter{available: map[string]bool{}, claimed: map[string]bool{}}
+}
+
+func (c *claimCommitter) RenewDispatchIntent(context.Context, core.ID, core.ID, core.ID, string, time.Duration) error {
+	if c.renewals != nil {
+		select {
+		case c.renewals <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 func claimKey(executionID, capabilityID, attemptID core.ID) string {
@@ -267,4 +278,63 @@ func TestClaimDispatchKeepsClaimedAttemptAcrossPeerRotation(t *testing.T) {
 	if err != nil || orphaned {
 		t.Fatalf("claimed generation still has a ready entry: ok=%v err=%v", orphaned, err)
 	}
+}
+
+
+// TestEngineRenewsDispatchLeaseDuringLongRunningInvocation verifies that the
+// engine keeps durable ownership alive while a capability is still executing.
+// The deliberately short lease makes the heartbeat observable without a
+// slow wall-clock test or waiting for the production default lease to expire.
+func TestEngineRenewsDispatchLeaseDuringLongRunningInvocation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := event.NewBus()
+	store := exec.NewMemoryStore()
+	scopes := exec.NewScopeRegistry(ctx)
+	runtime := newGatedRuntime()
+	committer := newClaimCommitter()
+	committer.renewals = make(chan struct{}, 4)
+
+	engineInstance, err := NewExecutorEngine(
+		bus, singleRuntimeRegistry{runtime: runtime}, store, scopes, 2, time.Second,
+		WithTransitionCommitter(committer), WithDispatchLease(60*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("New engine: %v", err)
+	}
+	execution, err := exec.NewExecution(claimBlueprint("cap"), core.NewID("corr_"), "inst_1", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := store.Add(ctx, execution); err != nil {
+		t.Fatalf("store.Add: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	input := execution.Params("cap")
+	if err := execution.MarkCapabilityReady("cap", input); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer.allow(execution.ID, "cap", attemptID)
+	go func() { _ = engineInstance.Run(ctx) }()
+	if err := bus.Publish(ctx, event.New(event.CapabilityReady, execution.ID, execution.CorrelationID, "cap", event.CapabilityReadyPayload{Params: input})); err != nil {
+		t.Fatalf("publish CapabilityReady: %v", err)
+	}
+	select {
+	case <-runtime.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("capability did not start")
+	}
+	select {
+	case <-committer.renewals:
+	case <-time.After(2 * time.Second):
+		t.Fatal("engine did not renew the live dispatch lease")
+	}
+	if got := runtime.count(); got != 1 {
+		t.Fatalf("invocations = %d, want 1 while lease renewal is active", got)
+	}
+	close(runtime.release)
 }

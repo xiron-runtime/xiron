@@ -96,7 +96,6 @@ func isStateChanging(eventType event.Type) bool {
 	return false
 }
 
-
 // persistUntilCommitted retries transient repository failures without dropping
 // the event that triggered persistence. Every attempt reloads the latest
 // snapshot, coalescing events accumulated during an outage into a fresh write.

@@ -292,8 +292,12 @@ func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatal
 	}
 	sort.Slice(inventory.DanglingReferences, func(i, j int) bool {
 		a, b := inventory.DanglingReferences[i], inventory.DanglingReferences[j]
-		if a.Digest != b.Digest { return a.Digest < b.Digest }
-		if a.Kind != b.Kind { return a.Kind < b.Kind }
+		if a.Digest != b.Digest {
+			return a.Digest < b.Digest
+		}
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
 		return a.Owner < b.Owner
 	})
 	return inventory, nil

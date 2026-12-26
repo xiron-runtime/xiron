@@ -1,10 +1,13 @@
 package project
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -86,6 +89,46 @@ func TestSaveExecutorsFileAtomicallyReplacesExistingFile(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), ".executors-") {
 			t.Fatalf("staging file leaked: %s", entry.Name())
 		}
+	}
+}
+
+func TestLockExecutorsFileSerializesConcurrentPinUpdates(t *testing.T) {
+	root := t.TempDir()
+	const count = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, count)
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			unlock, err := LockExecutorsFile(context.Background(), root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer unlock()
+			pins, err := LoadExecutorsFile(root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			pins.Upsert(ExecutorPin{Type: fmt.Sprintf("example:%d", i), Version: "1.0.0"})
+			errs <- SaveExecutorsFile(root, pins)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := LoadExecutorsFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pins) != count {
+		t.Fatalf("pins = %d, want %d", len(got.Pins), count)
 	}
 }
 

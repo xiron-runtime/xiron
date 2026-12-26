@@ -2,12 +2,15 @@ package project
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/xiron-runtime/xiron/shared/runtimepin"
 )
 
 const executorsFile = "executors.json"
@@ -34,6 +37,28 @@ type ExecutorPin struct {
 // .xiron/executors.json. Pins are ordered by insertion; a type appears once.
 type ExecutorsFile struct {
 	Pins []ExecutorPin `json:"pins"`
+}
+
+// LockExecutorsFile serializes project pin read-modify-write transactions
+// across Xiron processes. The lock file is a persistent coordination object
+// and must not be removed after releasing the lock.
+func LockExecutorsFile(ctx context.Context, projectRoot string) (func(), error) {
+	if strings.TrimSpace(projectRoot) == "" {
+		return nil, fmt.Errorf("project root is required")
+	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project root: %w", err)
+	}
+	dir := filepath.Join(root, xironDirectory)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create .xiron directory: %w", err)
+	}
+	lock, err := runtimepin.Acquire(ctx, filepath.Join(dir, "executors.lock"), runtimepin.Exclusive)
+	if err != nil {
+		return nil, fmt.Errorf("lock project executor pins: %w", err)
+	}
+	return func() { _ = lock.Close() }, nil
 }
 
 // ExecutorsFilePath returns the path of the project's pinned-executor record

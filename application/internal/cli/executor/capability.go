@@ -209,6 +209,12 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 		return nil
 	}
 
+	unlock, err := project.LockExecutorsFile(ctx, cfg.ProjectDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	pins, err := project.LoadExecutorsFile(cfg.ProjectDir)
 	if err != nil {
 		return err

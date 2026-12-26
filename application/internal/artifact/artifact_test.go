@@ -2,9 +2,9 @@ package artifact
 
 import (
 	"archive/tar"
-	"context"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -765,7 +765,6 @@ func TestExtractTarGzWithLimitsRejectsNegativeConfiguration(t *testing.T) {
 		t.Fatalf("want ErrArchiveLimitExceeded, got %v", err)
 	}
 }
-
 
 func TestExtractTarGzContextWithLimitsHonorsCancellationBeforeWrites(t *testing.T) {
 	dir := t.TempDir()

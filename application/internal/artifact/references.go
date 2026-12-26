@@ -55,7 +55,7 @@ type ReferenceInventory struct {
 	// matches its canonical CAS name. It is suitable for a future collector's
 	// candidate evaluation, but is not by itself proof that no process is
 	// using an object; platform-specific consumer pinning is still required.
-	VerifiedUnreferencedObjects []ObjectInfo `json:"verified_unreferenced_objects,omitempty"`
+	VerifiedUnreferencedObjects []ObjectInfo      `json:"verified_unreferenced_objects,omitempty"`
 	DanglingReferences          []ObjectReference `json:"dangling_references,omitempty"`
 }
 

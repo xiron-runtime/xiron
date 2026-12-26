@@ -277,7 +277,7 @@ func TestBuildRecordRetainsManifestInCAS(t *testing.T) {
 	writeFile(t, filepath.Join(root, manifestPath), `{"name":"demo","version":"1.0.0"}`)
 	record := BuildRecord{
 		Fingerprint: fingerprint,
-		Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifestPath)}},
+		Assemblies:  []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifestPath)}},
 	}
 	if err := SaveBuildRecord(root, fingerprint, record); err != nil {
 		t.Fatal(err)

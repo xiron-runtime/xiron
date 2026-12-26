@@ -151,7 +151,6 @@ func (r *lateSuccessRuntime) Execute(context.Context, contracts.ExecutionContext
 	return contracts.CapabilityOutcome{Result: map[string]any{"late": true}}, nil
 }
 
-
 func TestDispatchOwnershipConfirmationWaitsForTransitionGuard(t *testing.T) {
 	execution, err := exec.NewExecution(claimBlueprint("guard"), core.NewID("corr_"), "inst_guard", "", "", "", "")
 	if err != nil {

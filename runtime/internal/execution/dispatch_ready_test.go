@@ -61,6 +61,19 @@ func (s *executionReadCountingStore) executionReads() int {
 	return s.reads
 }
 
+// dispatchIntentForInstance persists an execution with durable instance ownership
+// and returns a ready intent for it. Ready-index discovery deliberately resolves
+// ownership through the execution record, not through untrusted intent metadata.
+func dispatchIntentForInstance(t *testing.T, store *ExecutionStore, instanceID string) *DispatchIntent {
+	t.Helper()
+	exec := testExecution(t)
+	exec.InstanceID = shared.ID(instanceID)
+	if err := store.Add(context.Background(), exec); err != nil {
+		t.Fatalf("add execution for instance %s: %v", instanceID, err)
+	}
+	return NewDispatchIntent(exec.ID, shared.NewID("cap_"), shared.NewID("att_"))
+}
+
 func readyIndexKeys(t *testing.T, store storage.Store) []string {
 	t.Helper()
 	prefix, err := dispatchReadyPrefix()

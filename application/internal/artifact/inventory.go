@@ -23,12 +23,11 @@ const (
 // Inventory never quarantines or removes entries; callers can inspect damage
 // before deciding whether a repair operation is appropriate.
 type ObjectInfo struct {
-	Digest     string            `json:"digest"`
-	Path       string            `json:"path"`
-	Size       int64             `json:"size_bytes"`
-	State      ObjectState       `json:"state"`
-	Reason     string            `json:"reason,omitempty"`
-	References []ObjectReference `json:"references,omitempty"`
+	Digest string      `json:"digest"`
+	Path   string      `json:"path"`
+	Size   int64       `json:"size_bytes"`
+	State  ObjectState `json:"state"`
+	Reason string      `json:"reason,omitempty"`
 }
 
 // Inventory enumerates the CAS object namespace and verifies every object
@@ -47,4 +46,49 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
 	}
-	if er¶»§q«^
+	if err != nil {
+		return nil, fmt.Errorf("read CAS object namespace: %w", err)
+	}
+
+	result := make([]ObjectInfo, 0, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".stage-") {
+			continue
+		}
+		path := filepath.Join(root, name)
+		info := ObjectInfo{Path: path, State: ObjectUnsafe}
+		if len(name) == 64 {
+			if _, digestErr := canonicalFileDigest(name); digestErr == nil {
+				info.Digest = "sha256:" + strings.ToLower(name)
+			}
+		}
+		if info.Digest == "" {
+			info.Reason = "entry name is not a canonical SHA-256 digest"
+		} else if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			info.Reason = "object is not a regular file"
+		} else {
+			fileInfo, statErr := entry.Info()
+			if statErr != nil {
+				info.Reason = statErr.Error()
+			} else {
+				info.Size = fileInfo.Size()
+				actual, hashErr := DigestFile(path)
+				if hashErr != nil {
+					info.Reason = hashErr.Error()
+				} else if actual != info.Digest {
+					info.State = ObjectCorrupt
+					info.Reason = "content digest does not match object name"
+				} else {
+					info.State = ObjectVerified
+				}
+			}
+		}
+		result = append(result, info)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
+	return result, nil
+}

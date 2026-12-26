@@ -269,7 +269,6 @@ func TestClaimDispatchKeepsClaimedAttemptAcrossPeerRotation(t *testing.T) {
 	}
 }
 
-
 // TestExpiredClaimCannotCompleteReplacementBySameEngine protects the claim
 // generation boundary: engine identity is shared by workers, but claim ownership
 // must not be. A delayed completion from an expired worker must leave the newer

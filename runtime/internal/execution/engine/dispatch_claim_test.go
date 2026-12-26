@@ -123,6 +123,17 @@ func (r *gatedRuntime) count() int {
 	return r.calls
 }
 
+type lateSuccessRuntime struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *lateSuccessRuntime) Execute(context.Context, contracts.ExecutionContext) (contracts.CapabilityOutcome, error) {
+	close(r.started)
+	<-r.release
+	return contracts.CapabilityOutcome{Result: map[string]any{"late": true}}, nil
+}
+
 func claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
 	return &types.ExecutionBlueprint{
 		Metadata: core.Metadata{ID: "bp", Name: "claim", Version: "1.0.0"},
@@ -477,6 +488,81 @@ func TestClaimDispatchPreservesLeaseLossCause(t *testing.T) {
 	}
 	if !errors.Is(context.Cause(claimCtx), exec.ErrDispatchIntentLeaseLost) {
 		t.Fatalf("claim cancellation cause = %v, want underlying lease-loss error", context.Cause(claimCtx))
+	}
+}
+
+func TestEngineDoesNotCommitLateSuccessAfterDispatchLeaseLoss(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := event.NewBus()
+	completed, err := bus.Subscribe(event.CapabilityCompleted, 1)
+	if err != nil {
+		t.Fatalf("subscribe completion: %v", err)
+	}
+	defer completed.Close()
+
+	store := exec.NewMemoryStore()
+	scopes := exec.NewScopeRegistry(ctx)
+	runtime := &lateSuccessRuntime{started: make(chan struct{}), release: make(chan struct{})}
+	committer := newClaimCommitter()
+	committer.renewals = make(chan struct{}, 2)
+	committer.renewErr = exec.ErrDispatchIntentLeaseLost
+	engineInstance, err := NewExecutorEngine(
+		bus, singleRuntimeRegistry{runtime: runtime}, store, scopes, 2, time.Second,
+		WithTransitionCommitter(committer), WithDispatchLease(30*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("New engine: %v", err)
+	}
+	execution, err := exec.NewExecution(claimBlueprint("cap"), core.NewID("corr_"), "inst_1", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := store.Add(ctx, execution); err != nil {
+		t.Fatalf("store.Add: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	input := execution.Params("cap")
+	if err := execution.MarkCapabilityReady("cap", input); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer.allow(execution.ID, "cap", attemptID)
+
+	runDone := make(chan struct{})
+	go func() {
+		_ = engineInstance.Run(ctx)
+		close(runDone)
+	}()
+	if err := bus.Publish(ctx, event.New(event.CapabilityReady, execution.ID, execution.CorrelationID, "cap", event.CapabilityReadyPayload{Params: input})); err != nil {
+		t.Fatalf("publish CapabilityReady: %v", err)
+	}
+	select {
+	case <-runtime.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("capability did not start")
+	}
+	select {
+	case <-committer.renewals:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatch lease was not renewed")
+	}
+
+	// This runtime deliberately ignores cancellation and returns success only
+	// after ownership has already been lost. The engine must discard that result.
+	close(runtime.release)
+	select {
+	case got := <-completed.Events():
+		t.Fatalf("late capability completion was published: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("engine did not stop after cancellation")
 	}
 }
 

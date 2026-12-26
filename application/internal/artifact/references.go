@@ -42,6 +42,14 @@ type ReferencedObjectInfo struct {
 	References []ObjectReference `json:"references,omitempty"`
 }
 
+// ReferenceInventory is a read-only reachability snapshot. Dangling references
+// are retained explicitly so callers can diagnose missing CAS objects without
+// confusing them with unreferenced objects or silently losing their owners.
+type ReferenceInventory struct {
+	Objects            []ReferencedObjectInfo `json:"objects"`
+	DanglingReferences []ObjectReference      `json:"dangling_references,omitempty"`
+}
+
 // ReferenceCatalog stores reachability metadata separately from immutable blobs.
 // Destructive GC is deliberately not exposed until process containment is proven
 // on every supported platform.
@@ -234,6 +242,9 @@ func readObjectReference(path string) (ObjectReference, error) {
 	if err = json.Unmarshal(data, &ref); err != nil {
 		return ref, fmt.Errorf("%w: invalid reference metadata: %v", ErrManifestInvalid, err)
 	}
+	if ref.CreatedAt.IsZero() {
+		return ref, fmt.Errorf("%w: reference creation time is required", ErrManifestInvalid)
+	}
 	return ref, nil
 }
 
@@ -254,7 +265,7 @@ func syncReferenceDirectory(path string) error {
 
 // InventoryWithReferences combines verified CAS objects with durable references.
 // It fails closed on malformed catalog metadata and never mutates either store.
-func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatalog) ([]ReferencedObjectInfo, error) {
+func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatalog) (*ReferenceInventory, error) {
 	if c == nil {
 		return nil, fmt.Errorf("%w: reference catalog is required", ErrManifestInvalid)
 	}
@@ -270,9 +281,20 @@ func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatal
 	for _, r := range refs {
 		byDigest[r.Digest] = append(byDigest[r.Digest], r)
 	}
-	out := make([]ReferencedObjectInfo, 0, len(objects))
+	inventory := &ReferenceInventory{Objects: make([]ReferencedObjectInfo, 0, len(objects))}
 	for _, o := range objects {
-		out = append(out, ReferencedObjectInfo{Object: o, References: byDigest[o.Digest]})
+		matched := byDigest[o.Digest]
+		inventory.Objects = append(inventory.Objects, ReferencedObjectInfo{Object: o, References: matched})
+		delete(byDigest, o.Digest)
 	}
-	return out, nil
+	for _, dangling := range byDigest {
+		inventory.DanglingReferences = append(inventory.DanglingReferences, dangling...)
+	}
+	sort.Slice(inventory.DanglingReferences, func(i, j int) bool {
+		a, b := inventory.DanglingReferences[i], inventory.DanglingReferences[j]
+		if a.Digest != b.Digest { return a.Digest < b.Digest }
+		if a.Kind != b.Kind { return a.Kind < b.Kind }
+		return a.Owner < b.Owner
+	})
+	return inventory, nil
 }

@@ -1,7 +1,10 @@
 package project
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +58,22 @@ func TestExecutorsFileUpsertReplacesByType(t *testing.T) {
 	}
 	if len(got.Pins) != 2 {
 		t.Fatalf("loaded pins = %d, want 2", len(got.Pins))
+	}
+}
+
+func TestSaveExecutorsFileAtomicallyReplacesExistingFile(t *testing.T) {
+	root := t.TempDir()
+	first := ExecutorsFile{Pins: []ExecutorPin{{Type: "example:first", Version: "1.0.0"}}}
+	if err := SaveExecutorsFile(root, first); err != nil { t.Fatalf("save initial pins: %v", err) }
+	second := ExecutorsFile{Pins: []ExecutorPin{{Type: "example:second", Version: "2.0.0"}}}
+	if err := SaveExecutorsFile(root, second); err != nil { t.Fatalf("replace pins: %v", err) }
+	got, err := LoadExecutorsFile(root)
+	if err != nil { t.Fatalf("load replaced pins: %v", err) }
+	if !reflect.DeepEqual(got, second) { t.Fatalf("loaded pins = %#v, want %#v", got, second) }
+	entries, err := os.ReadDir(filepath.Dir(ExecutorsFilePath(root)))
+	if err != nil { t.Fatal(err) }
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".executors-") { t.Fatalf("staging file leaked: %s", entry.Name()) }
 	}
 }
 

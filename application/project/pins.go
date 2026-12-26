@@ -1,8 +1,10 @@
 package project
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -72,10 +74,32 @@ func SaveExecutorsFile(projectRoot string, file ExecutorsFile) error {
 	if err != nil {
 		return fmt.Errorf("encode pinned executors: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := writeExecutorsFileAtomically(path, data); err != nil {
 		return fmt.Errorf("write pinned executors: %w", err)
 	}
 	return nil
+}
+
+// writeExecutorsFileAtomically publishes a complete lock file or leaves the
+// previous version intact. The staged file and containing directory are synced
+// so a successful return has a durable rename boundary.
+func writeExecutorsFileAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".executors-*.tmp")
+	if err != nil { return err }
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o644); err != nil { _ = f.Close(); return err }
+	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil { _ = f.Close(); return err }
+	if err := f.Sync(); err != nil { _ = f.Close(); return err }
+	if err := f.Close(); err != nil { return err }
+	if err := os.Rename(tmp, path); err != nil { return err }
+	d, err := os.Open(dir)
+	if err != nil { return err }
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil { return syncErr }
+	return closeErr
 }
 
 // Upsert pins pin, replacing any existing pin for the same type or appending a

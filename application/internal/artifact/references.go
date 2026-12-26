@@ -46,9 +46,9 @@ type ReferencedObjectInfo struct {
 // are retained explicitly so callers can diagnose missing CAS objects without
 // confusing them with unreferenced objects or silently losing their owners.
 type ReferenceInventory struct {
-	Objects              []ReferencedObjectInfo `json:"objects"`
-	UnreferencedObjects  []ObjectInfo           `json:"unreferenced_objects,omitempty"`
-	DanglingReferences   []ObjectReference      `json:"dangling_references,omitempty"`
+	Objects             []ReferencedObjectInfo `json:"objects"`
+	UnreferencedObjects []ObjectInfo           `json:"unreferenced_objects,omitempty"`
+	DanglingReferences  []ObjectReference      `json:"dangling_references,omitempty"`
 }
 
 // ReferenceCatalog stores reachability metadata separately from immutable blobs.

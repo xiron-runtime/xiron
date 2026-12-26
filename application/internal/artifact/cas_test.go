@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,71 @@ import (
 	"sync"
 	"testing"
 )
+
+func TestDigestFileContextHonorsCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large.bin")
+	if err := os.WriteFile(path, make([]byte, 256*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := DigestFileContext(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DigestFileContext error = %v, want context.Canceled", err)
+	}
+}
+
+type cancelAfterRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelAfterRead) Read(p []byte) (int, error) {
+	if r.reads > 0 {
+		return 0, errors.New("reader should not be called after cancellation")
+	}
+	r.reads++
+	r.cancel()
+	return copy(p, []byte("first chunk")), nil
+}
+
+func TestCopyWithContextStopsBetweenChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	source := &cancelAfterRead{cancel: cancel}
+	var destination bytes.Buffer
+	_, err := copyWithContext(ctx, &destination, source)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("copyWithContext error = %v, want context.Canceled", err)
+	}
+	if got := destination.String(); got != "first chunk" {
+		t.Fatalf("copied data = %q, want only the first chunk", got)
+	}
+	if source.reads != 1 {
+		t.Fatalf("source reads = %d, want 1 after cancellation", source.reads)
+	}
+}
+
+func TestFileCASEnsureFileDoesNotPublishAfterCancellation(t *testing.T) {
+	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(source, []byte("cancelled payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := cas.EnsureFile(ctx, source, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("EnsureFile error = %v, want context.Canceled", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cas.Root(), "sha256"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("cancelled EnsureFile published %d objects", len(entries))
+	}
+}
 
 func TestFileCASPublishesAndReusesVerifiedObjects(t *testing.T) {
 	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))

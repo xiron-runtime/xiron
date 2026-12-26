@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -20,6 +21,18 @@ var ErrChecksumMismatch = errors.New("artifact checksum mismatch")
 
 // DigestFile returns the sha256:... digest of a file.
 func DigestFile(path string) (string, error) {
+	return DigestFileContext(context.Background(), path)
+}
+
+// DigestFileContext hashes a file while observing cancellation between reads.
+// DigestFile remains the compatibility API for callers without a context.
+func DigestFileContext(ctx context.Context, path string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -27,11 +40,35 @@ func DigestFile(path string) (string, error) {
 	defer f.Close()
 
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := copyWithContext(ctx, h, f); err != nil {
 		return "", err
 	}
-
 	return fmt.Sprintf("sha256:%s", hex.EncodeToString(h.Sum(nil))), nil
+}
+
+// contextReader prevents a long streaming copy from continuing after its
+// caller has cancelled. It deliberately exposes only Read so io.Copy cannot
+// bypass the cancellation check through an optimized WriterTo implementation.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return io.CopyBuffer(dst, contextReader{ctx: ctx, r: src}, make([]byte, 128*1024))
 }
 
 // DigestBytes returns the sha256:... digest of data.

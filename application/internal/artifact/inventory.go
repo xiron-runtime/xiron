@@ -76,7 +76,7 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 				info.Reason = statErr.Error()
 			} else {
 				info.Size = fileInfo.Size()
-				actual, hashErr := DigestFile(path)
+				actual, hashErr := DigestFileContext(ctx, path)
 				if hashErr != nil {
 					info.Reason = hashErr.Error()
 				} else if actual != info.Digest {

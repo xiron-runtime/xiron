@@ -26,6 +26,7 @@ var (
 	// ErrWaitTimerMissing reports that a required wait timer did not exist when
 	// the transition was committed. The transition is not committed.
 	ErrWaitTimerMissing = errors.New("execution: wait timer missing")
+	ErrDispatchIntentLeaseLost = errors.New("execution: dispatch intent lease lost")
 )
 
 // ExecutionStore is the durable execution repository. Memory is a read-through
@@ -1168,6 +1169,47 @@ func (s *ExecutionStore) claimDispatchIntentFenced(ctx context.Context, key, own
 		return nil, false, err
 	}
 	return claimed, claimed != nil, nil
+}
+
+// RenewDispatchIntent extends a live claim held by owner. An expired lease
+// cannot be revived: another worker may already have taken ownership.
+func (s *ExecutionStore) RenewDispatchIntent(ctx context.Context, executionID, capabilityID, attemptID shared.ID, owner string, lease time.Duration) error {
+	return s.RenewDispatchIntentFenced(ctx, executionID, capabilityID, attemptID, owner, lease, "", 0)
+}
+
+// RenewDispatchIntentFenced extends a live claim only while the store-wide
+// runtime owner fence remains valid in the same transaction.
+func (s *ExecutionStore) RenewDispatchIntentFenced(ctx context.Context, executionID, capabilityID, attemptID shared.ID, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) error {
+	if owner == "" || lease <= 0 || (runtimeOwnerID == "") != (revision == 0) {
+		return fmt.Errorf("valid dispatch owner, positive lease, and paired runtime fence are required")
+	}
+	key, err := dispatchIntentKey(executionID, capabilityID, attemptID)
+	if err != nil { return err }
+	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+		if revision != 0 {
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil { return err }
+		}
+		data, err := tx.Get(ctx, key)
+		if errors.Is(err, storage.ErrNotFound) { return ErrDispatchIntentLeaseLost }
+		if err != nil { return fmt.Errorf("read dispatch intent %s for renewal: %w", key, err) }
+		var intent DispatchIntent
+		if err := json.Unmarshal(data, &intent); err != nil { return fmt.Errorf("decode dispatch intent %s for renewal: %w", key, err) }
+		now := time.Now().UTC()
+		if intent.Owner != owner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(now) {
+			return ErrDispatchIntentLeaseLost
+		}
+		expires := now.Add(lease)
+		intent.LeaseExpiresAt = &expires
+		encoded, err := json.Marshal(&intent)
+		if err != nil { return fmt.Errorf("marshal dispatch intent %s renewal: %w", key, err) }
+		if err := tx.CompareAndSwap(ctx, key, data, encoded); err != nil {
+			if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrNotFound) { return ErrDispatchIntentLeaseLost }
+			return fmt.Errorf("write dispatch intent %s renewal: %w", key, err)
+		}
+		return nil
+	})
+	if err != nil { return fmt.Errorf("renew dispatch intent %s: %w", key, err) }
+	return nil
 }
 
 // dispatchIntentClaimable reports whether a stored intent may be claimed at

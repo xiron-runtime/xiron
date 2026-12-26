@@ -200,7 +200,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	// capability, and a duplicate that loses the claim does nothing. The claim
 	// is released once this worker is done with the capability, whether it ran
 	// it, detached it, or failed to prepare it.
-	releaseClaim, claimed, err := e.claimDispatch(ctx, execution, capabilityID, policy)
+	claimCtx, releaseClaim, claimed, err := e.claimDispatch(invocationCtx, execution, capabilityID, policy)
 	if err != nil {
 		e.publishFailure(ctx, execution, capabilityID, err)
 		return
@@ -209,6 +209,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		return
 	}
 	defer releaseClaim()
+	invocationCtx = claimCtx
 
 	if policy.Detached() {
 		e.detachCapability(ctx, execution, capabilityID)
@@ -359,40 +360,63 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 // under a live lease; the caller must then do nothing, because another worker
 // owns the work. Without a committer it reports claimed=true and a no-op
 // release, which is how the non-durable modes keep their existing behavior.
-func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Execution, capabilityID core.ID, policy invocation) (func(), bool, error) {
-	if e.committer == nil {
-		return func() {}, true, nil
-	}
-	// Capture the generation once. Another capability's wait resolution can
-	// rotate the shared execution between the claim and its completion; both
-	// operations must address the intent this worker actually claimed.
+func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Execution, capabilityID core.ID, policy invocation) (context.Context, func(), bool, error) {
+	if e.committer == nil { return ctx, func() {}, true, nil }
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
 	lease := DefaultDispatchLease
-	if policy.timeout > 0 {
-		lease += policy.timeout
-	}
+	if policy.timeout > 0 { lease += policy.timeout }
 	var won bool
 	var claimErr error
 	if e.ownerRevision != 0 {
 		fenced, ok := e.committer.(contracts.FencedDispatchCommitter)
-		if !ok {
-			return nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing")
-		}
+		if !ok { return nil, nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing") }
 		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, e.owner, lease, e.owner, e.ownerRevision)
 	} else {
-		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil {
-			return nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
-		}
+		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil { return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err) }
 		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, e.owner, lease)
 	}
-	if claimErr != nil {
-		return nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
-	}
-	if !won {
-		return nil, false, nil
-	}
-	return func() {
+	if claimErr != nil { return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr) }
+	if !won { return ctx, func() {}, false, nil }
+
+	claimCtx, cancelClaim := context.WithCancel(ctx)
+	stopRenewal, renewalDone := make(chan struct{}), make(chan struct{})
+	renewer, canRenew := e.committer.(contracts.DispatchLeaseRenewer)
+	fencedRenewer, canRenewFenced := e.committer.(contracts.FencedDispatchLeaseRenewer)
+	if (e.ownerRevision == 0 && canRenew) || (e.ownerRevision != 0 && canRenewFenced) {
+		interval := lease / 3
+		if interval <= 0 { interval = time.Millisecond }
+		go func() {
+			defer close(renewalDone)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopRenewal: return
+				case <-claimCtx.Done(): return
+				case <-ticker.C:
+					renewCtx, cancel := context.WithTimeout(context.WithoutCancel(claimCtx), min(interval, 5*time.Second))
+					var err error
+					if e.ownerRevision != 0 {
+						err = fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, e.owner, lease, e.owner, e.ownerRevision)
+					} else {
+						err = renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, e.owner, lease)
+					}
+					cancel()
+					if err != nil {
+						slog.Error("renew dispatch intent lease", slog.String("execution_id", string(execution.ID)), slog.String("capability_id", string(capabilityID)), slog.String("error", err.Error()))
+						cancelClaim()
+						return
+					}
+				}
+			}
+		}()
+	} else { close(renewalDone) }
+
+	return claimCtx, func() {
+		close(stopRenewal)
+		<-renewalDone
+		cancelClaim()
 		completeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchCompleteTimeout)
 		defer cancel()
 		var completeErr error
@@ -402,13 +426,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		} else {
 			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, e.owner)
 		}
-		if err := completeErr; err != nil {
-			slog.Error("complete dispatch intent",
-				slog.String("execution_id", string(execution.ID)),
-				slog.String("capability_id", string(capabilityID)),
-				slog.String("error", err.Error()),
-			)
-		}
+		if completeErr != nil { slog.Error("complete dispatch intent", slog.String("execution_id", string(execution.ID)), slog.String("capability_id", string(capabilityID)), slog.String("error", completeErr.Error())) }
 	}, true, nil
 }
 

@@ -268,4 +268,3 @@ func TestClaimDispatchKeepsClaimedAttemptAcrossPeerRotation(t *testing.T) {
 		t.Fatalf("claimed generation still has a ready entry: ok=%v err=%v", orphaned, err)
 	}
 }
-

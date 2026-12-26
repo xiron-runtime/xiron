@@ -25,7 +25,20 @@ func TestExpiredClaimCannotCompleteReplacementBySameEngine(t *testing.T) {
 	if _, won, err := store.ClaimDispatchIntent(ctx, intent, oldClaim, 10*time.Millisecond); err != nil || !won {
 		t.Fatalf("claim old generation = won %v, err %v; want success", won, err)
 	}
-	time.Sleep(20 * time.Millisecond)
+	expiryDeadline := time.Now().Add(time.Second)
+	for {
+		current, err := readDispatchIntent(t, raw, intent)
+		if err != nil {
+			t.Fatalf("read expiring claim: %v", err)
+		}
+		if current.LeaseExpiresAt != nil && !current.LeaseExpiresAt.After(time.Now().UTC()) {
+			break
+		}
+		if time.Now().After(expiryDeadline) {
+			t.Fatalf("old claim did not expire before deadline: %v", current.LeaseExpiresAt)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if _, won, err := store.ClaimDispatchIntent(ctx, intent, newClaim, time.Minute); err != nil || !won {
 		t.Fatalf("claim replacement generation = won %v, err %v; want success", won, err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
+	"github.com/xiron-runtime/xiron/shared/runtimepin"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 	"github.com/xiron-runtime/xiron/shared/types/protocol"
 	providertypes "github.com/xiron-runtime/xiron/shared/types/provider"
@@ -124,6 +125,11 @@ func CurrentPointerPath(projectRoot string) string {
 // given fingerprint. The record is written to .xiron/builds/<fingerprint>/build.json.
 // The current pointer is NOT updated; call UpdateCurrentPointer separately.
 func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error {
+	unlock, err := lockBuildRecords(projectRoot)
+	if err != nil {
+		return fmt.Errorf("lock project builds: %w", err)
+	}
+	defer unlock()
 	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {
 		return fmt.Errorf("retain build artifacts: %w", err)
 	}
@@ -140,6 +146,64 @@ func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error 
 		return fmt.Errorf("write build record: %w", err)
 	}
 	return nil
+}
+
+// lockBuildRecords serializes build publication, current-pointer changes, and
+// pruning across independent Xiron processes. Keep the lock file persistent:
+// unlinking it after release can split waiters across different inodes.
+// lockBuildRecords serializes build publication, current-pointer changes, and
+// pruning across independent Xiron processes. Keep the lock file persistent:
+// unlinking it after release can split waiters across different inodes.
+func lockBuildRecords(projectRoot string) (func(), error) {
+	if strings.TrimSpace(projectRoot) == "" {
+		return nil, fmt.Errorf("project root is required")
+	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, xironDirectory)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	lock, err := runtimepin.Acquire(context.Background(), filepath.Join(dir, "builds.lock"), runtimepin.Exclusive)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = lock.Close() }, nil
+}
+
+// resolveBuildManifestPath rejects symlinked path components and non-regular
+// targets before copying a manifest into the CAS. Lexical containment alone
+// cannot prevent a project-local symlink from exposing a host file.
+func resolveBuildManifestPath(root, manifestPath string) (string, error) {
+	if strings.TrimSpace(manifestPath) == "" {
+		return "", fmt.Errorf("manifest path is required")
+	}
+	rel := filepath.Clean(filepath.FromSlash(manifestPath))
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || rel == "." || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("manifest path must be project-relative")
+	}
+	current := root
+	parts := strings.Split(rel, string(filepath.Separator))
+	for index, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("manifest path contains symlink component %q", part)
+		}
+		if index < len(parts)-1 && !info.IsDir() {
+			return "", fmt.Errorf("manifest path component %q is not a directory", part)
+		}
+		if index == len(parts)-1 && !info.Mode().IsRegular() {
+			return "", fmt.Errorf("manifest target is not a regular file")
+		}
+	}
+	return current, nil
 }
 
 // retainBuildArtifacts copies every Assembly manifest into the project CAS and
@@ -169,11 +233,8 @@ func retainBuildArtifacts(projectRoot, fingerprint string, record *BuildRecord) 
 		if strings.TrimSpace(assembly.ManifestPath) == "" {
 			continue
 		}
-		manifestPath := filepath.Clean(filepath.Join(root, filepath.FromSlash(assembly.ManifestPath)))
-		rel, err := filepath.Rel(root, manifestPath)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			return fmt.Errorf("assembly %q manifest path escapes project root", assembly.Name)
-		}
+		manifestPath, err := resolveBuildManifestPath(root, assembly.ManifestPath)
+		if err != nil { return fmt.Errorf("resolve manifest for assembly %q: %w", assembly.Name, err) }
 		digest, err := artifact.DigestFile(manifestPath)
 		if err != nil {
 			return fmt.Errorf("digest manifest for assembly %q: %w", assembly.Name, err)
@@ -207,6 +268,11 @@ func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockBuildRecords(root)
+	if err != nil {
+		return nil, fmt.Errorf("lock project builds: %w", err)
+	}
+	defer unlock()
 	buildsRoot := filepath.Join(root, xironDirectory, buildsDirectory)
 	entries, err := os.ReadDir(buildsRoot)
 	if err != nil {
@@ -342,6 +408,11 @@ func (r *BuildRecord) migrateLegacy() {
 // SaveCurrentPointer atomically updates the current build pointer.
 // Uses write-rename for atomicity.
 func SaveCurrentPointer(projectRoot, fingerprint string) error {
+	unlock, err := lockBuildRecords(projectRoot)
+	if err != nil {
+		return fmt.Errorf("lock project builds: %w", err)
+	}
+	defer unlock()
 	path := CurrentPointerPath(projectRoot)
 	ptr := CurrentPointer{Fingerprint: fingerprint}
 	data, err := json.MarshalIndent(ptr, "", "  ")

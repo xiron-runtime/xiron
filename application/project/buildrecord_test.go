@@ -3,9 +3,11 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -384,6 +386,106 @@ func TestPruneBuildRecordsFailsClosedOnCorruptBuild(t *testing.T) {
 	}
 	if _, err := os.Stat(BuildRecordPath(root, "valid-old")); err != nil {
 		t.Fatalf("valid build was deleted despite validation failure: %v", err)
+	}
+}
+
+
+func TestBuildRecordRejectsManifestSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "manifest.json"), `{"outside":true}`)
+	projectAssemblies := filepath.Join(root, ".xiron", "assemblies")
+	if err := os.MkdirAll(projectAssemblies, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(projectAssemblies, "linked")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	record := BuildRecord{
+		Fingerprint: "symlink-escape",
+		Assemblies: []AssemblyBuild{{
+			Name:         "linked",
+			ManifestPath: filepath.ToSlash(filepath.Join(".xiron", "assemblies", "linked", "manifest.json")),
+		}},
+	}
+	if err := SaveBuildRecord(root, record.Fingerprint, record); err == nil {
+		t.Fatal("expected manifest symlink traversal to be rejected")
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, ".xiron", "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("rejected build unexpectedly published artifact roots: %+v", refs)
+	}
+}
+
+func TestConcurrentBuildPublicationAndPruningAreSerialized(t *testing.T) {
+	root := t.TempDir()
+	const count = 12
+	baseManifest := filepath.Join(".xiron", "assemblies", "demo", "base.json")
+	writeFile(t, filepath.Join(root, baseManifest), `{"build":"base"}`)
+	base := BuildRecord{
+		Fingerprint: "base-build",
+		BuiltAt:     time.Unix(1, 0).UTC(),
+		Assemblies: []AssemblyBuild{{
+			Name:         "demo",
+			ManifestPath: filepath.ToSlash(baseManifest),
+		}},
+	}
+	if err := SaveBuildRecord(root, base.Fingerprint, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveCurrentPointer(root, base.Fingerprint); err != nil {
+		t.Fatal(err)
+	}
+
+	errs := make(chan error, count*2)
+	var wg sync.WaitGroup
+	for i := 0; i < count; i++ {
+		i := i
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			fingerprint := fmt.Sprintf("build-%02d", i)
+			manifest := filepath.Join(".xiron", "assemblies", "demo", fingerprint+".json")
+			writeFile(t, filepath.Join(root, manifest), fmt.Sprintf(`{"build":%q}`, fingerprint))
+			record := BuildRecord{
+				Fingerprint: fingerprint,
+				BuiltAt:     time.Unix(int64(i+2), 0).UTC(),
+				Assemblies: []AssemblyBuild{{
+					Name:         "demo",
+					ManifestPath: filepath.ToSlash(manifest),
+				}},
+			}
+			errs <- SaveBuildRecord(root, fingerprint, record)
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := PruneBuildRecords(root, 3)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent build lifecycle operation: %v", err)
+		}
+	}
+	current, err := LoadCurrentPointer(root)
+	if err != nil || current != base.Fingerprint {
+		t.Fatalf("current build = %q, err=%v; want protected %q", current, err, base.Fingerprint)
+	}
+	if _, err := os.Stat(BuildRecordPath(root, base.Fingerprint)); err != nil {
+		t.Fatalf("current build was pruned: %v", err)
+	}
+	if _, err := PruneBuildRecords(root, 3); err != nil {
+		t.Fatalf("final prune: %v", err)
 	}
 }
 

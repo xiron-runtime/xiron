@@ -576,6 +576,70 @@ func TestConcurrentBuildPublicationAndPruningAreSerialized(t *testing.T) {
 	}
 }
 
+func TestPruneBuildRecordsReconcilesOrphanedArtifactReferences(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(".xiron", "assemblies", "demo", "retained.json")
+	writeFile(t, filepath.Join(root, manifest), `{"retained":true}`)
+	record := BuildRecord{
+		Fingerprint: "retained-build",
+		BuiltAt:     time.Unix(10, 0).UTC(),
+		Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
+	}
+	if err := SaveBuildRecord(root, record.Fingerprint, record); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a process crash after the obsolete build directory was removed
+	// but before its reference catalog entry was deleted.
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanDigest := "sha256:" + strings.Repeat("a", 64)
+	orphanOwner := filepath.ToSlash(filepath.Join("project", root, "build", "interrupted-build", "demo"))
+	if err := catalog.Register(context.Background(), artifact.ReferenceBuildArtifact, orphanOwner, orphanDigest); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := PruneBuildRecords(root, 1)
+	if err != nil {
+		t.Fatalf("reconcile interrupted prune: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("unexpected build directories removed: %v", removed)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].Owner != filepath.ToSlash(filepath.Join("project", root, "build", "retained-build", "demo")) {
+		t.Fatalf("orphaned build root was not reconciled: %+v", refs)
+	}
+}
+
+func TestPruneBuildRecordsReconcilesOrphanedReferencesWithoutBuildDirectory(t *testing.T) {
+	root := t.TempDir()
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("b", 64)
+	owner := filepath.ToSlash(filepath.Join("project", root, "build", "deleted-build", "demo"))
+	if err := catalog.Register(context.Background(), artifact.ReferenceBuildArtifact, owner, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PruneBuildRecords(root, 1); err != nil {
+		t.Fatalf("prune with no build directory: %v", err)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("orphaned roots remain without a build directory: %+v", refs)
+	}
+}
+
 func TestPruneBuildRecordsRequiresPositiveRetention(t *testing.T) {
 	if _, err := PruneBuildRecords(t.TempDir(), 0); err == nil {
 		t.Fatal("expected zero retention to be rejected")

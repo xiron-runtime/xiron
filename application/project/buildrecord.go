@@ -344,11 +344,11 @@ func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
 	defer unlock()
 	buildsRoot := filepath.Join(root, xironDirectory, buildsDirectory)
 	entries, err := os.ReadDir(buildsRoot)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read build directory: %w", err)
+	}
+	if os.IsNotExist(err) {
+		entries = nil
 	}
 	current, err := LoadCurrentPointer(root)
 	if err != nil && err != ErrNotBuilt {
@@ -411,6 +411,35 @@ func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list artifact references before pruning: %w", err)
 	}
+	// A process can stop after deleting a build directory but before removing
+	// its CAS roots. Such roots are no longer discoverable by iterating build
+	// directories, so reconcile them from the catalog on every prune pass.
+	// The catalog is project-local and owner names are scoped to this absolute
+	// project root; references for other projects or owner kinds are untouched.
+	ownerPrefix := filepath.ToSlash(filepath.Join("project", root, "build")) + "/"
+	existingBuilds := make(map[string]bool, len(builds))
+	for _, build := range builds {
+		existingBuilds[build.fingerprint] = true
+	}
+	for _, ref := range references {
+		if ref.Kind != artifact.ReferenceBuildArtifact || !strings.HasPrefix(ref.Owner, ownerPrefix) {
+			continue
+		}
+		remainder := strings.TrimPrefix(ref.Owner, ownerPrefix)
+		fingerprint, assembly, found := strings.Cut(remainder, "/")
+		if !found || assembly == "" {
+			return nil, fmt.Errorf("invalid project build artifact owner %q; refusing to prune", ref.Owner)
+		}
+		if err := validateBuildFingerprint(fingerprint); err != nil {
+			return nil, fmt.Errorf("invalid project build artifact owner %q: %w", ref.Owner, err)
+		}
+		if existingBuilds[fingerprint] {
+			continue
+		}
+		if err := catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest); err != nil {
+			return nil, fmt.Errorf("remove orphaned artifact reference for build %q: %w", fingerprint, err)
+		}
+	}
 	removed := make([]string, 0)
 	for _, build := range builds {
 		if protected[build.fingerprint] {
@@ -419,9 +448,9 @@ func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
 		if err := os.RemoveAll(build.path); err != nil {
 			return removed, fmt.Errorf("remove build %q: %w", build.fingerprint, err)
 		}
-		ownerPrefix := filepath.ToSlash(filepath.Join("project", root, "build", build.fingerprint)) + "/"
+		buildOwnerPrefix := ownerPrefix + build.fingerprint + "/"
 		for _, ref := range references {
-			if ref.Kind != artifact.ReferenceBuildArtifact || !strings.HasPrefix(ref.Owner, ownerPrefix) {
+			if ref.Kind != artifact.ReferenceBuildArtifact || !strings.HasPrefix(ref.Owner, buildOwnerPrefix) {
 				continue
 			}
 			if err := catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest); err != nil {

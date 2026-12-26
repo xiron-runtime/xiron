@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/xiron-runtime/xiron/shared/runtimepin"
@@ -108,8 +107,9 @@ func SaveExecutorsFile(projectRoot string, file ExecutorsFile) error {
 }
 
 // writeExecutorsFileAtomically publishes a complete lock file or leaves the
-// previous version intact. The staged file and containing directory are synced
-// so a successful return has a durable rename boundary.
+// previous version intact. The staged file is synced before a platform-specific atomic replacement
+// publishes it; the replacement helper also syncs the containing directory
+// where the platform supports directory synchronization.
 func writeExecutorsFileAtomically(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".executors-*.tmp")
@@ -133,22 +133,10 @@ func writeExecutorsFileAtomically(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := replaceFile(tmp, path); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	syncErr := d.Sync()
-	closeErr := d.Close()
-	if syncErr != nil {
-		return syncErr
-	}
-	return closeErr
+	return nil
 }
 
 // Upsert pins pin, replacing any existing pin for the same type or appending a

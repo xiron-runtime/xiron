@@ -185,7 +185,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close build record staging file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceFile(tmpName, path); err != nil {
 		return fmt.Errorf("publish build record: %w", err)
 	}
 	return nil

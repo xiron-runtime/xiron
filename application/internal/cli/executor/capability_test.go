@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
+	"github.com/xiron-runtime/xiron/application/project"
 	"github.com/xiron-runtime/xiron/application/internal/runtimectl"
 )
 
@@ -372,5 +374,66 @@ func TestBuildWiresCacheOptionsAndScrubsStatus(t *testing.T) {
 	}
 	if stdout != "" {
 		t.Errorf("build wrote %q to stdout", stdout)
+	}
+}
+
+func TestPinInstalledRootsAndReplacesProjectArtifactReference(t *testing.T) {
+	projectRoot := t.TempDir()
+	storeRoot := filepath.Join(t.TempDir(), "executor-store")
+	ctx := config.NewContext(context.Background(), config.Config{
+		ProjectDir: projectRoot,
+		Executors: config.ExecutorsConfig{StoreDir: storeRoot},
+	})
+	firstDigest := "sha256:" + strings.Repeat("a", 64)
+	secondDigest := "sha256:" + strings.Repeat("b", 64)
+
+	first := &executor.Installed{
+		Type: "example:echo", Version: "1.0.0", Registry: "github",
+		Digest: strings.Repeat("c", 64), ArtifactDigest: firstDigest,
+	}
+	if err := pinInstalled(ctx, first); err != nil {
+		t.Fatalf("pin first artifact: %v", err)
+	}
+	pins, err := project.LoadExecutorsFile(projectRoot)
+	if err != nil {
+		t.Fatalf("load project pins: %v", err)
+	}
+	if len(pins.Pins) != 1 || pins.Pins[0].ArtifactDigest != firstDigest {
+		t.Fatalf("project pin = %+v, want artifact digest %s", pins.Pins, firstDigest)
+	}
+
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(storeRoot, ".objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := refs.List(ctx)
+	if err != nil {
+		t.Fatalf("list references: %v", err)
+	}
+	if len(registered) != 1 || registered[0].Kind != artifact.ReferenceProjectLock ||
+		registered[0].Owner != projectArtifactOwner(projectRoot, first.Type) || registered[0].Digest != firstDigest {
+		t.Fatalf("registered project roots = %+v", registered)
+	}
+
+	second := *first
+	second.Version = "1.1.0"
+	second.Digest = strings.Repeat("d", 64)
+	second.ArtifactDigest = secondDigest
+	if err := pinInstalled(ctx, &second); err != nil {
+		t.Fatalf("replace project pin: %v", err)
+	}
+	pins, err = project.LoadExecutorsFile(projectRoot)
+	if err != nil {
+		t.Fatalf("reload project pins: %v", err)
+	}
+	if len(pins.Pins) != 1 || pins.Pins[0].Version != "1.1.0" || pins.Pins[0].ArtifactDigest != secondDigest {
+		t.Fatalf("updated project pin = %+v", pins.Pins)
+	}
+	registered, err = refs.List(ctx)
+	if err != nil {
+		t.Fatalf("list replaced references: %v", err)
+	}
+	if len(registered) != 1 || registered[0].Digest != secondDigest {
+		t.Fatalf("references after replacement = %+v, want only %s", registered, secondDigest)
 	}
 }

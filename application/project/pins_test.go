@@ -9,7 +9,7 @@ func TestExecutorsFileRoundTrip(t *testing.T) {
 	root := t.TempDir()
 
 	var file ExecutorsFile
-	file.Upsert(ExecutorPin{Type: "github:read", Version: "1.0.0", Registry: "github"})
+	file.Upsert(ExecutorPin{Type: "github:read", Version: "1.0.0", Registry: "github", ArtifactDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	file.Upsert(ExecutorPin{Type: "local:echo", Version: "0.2.0", Registry: "local"})
 
 	if err := SaveExecutorsFile(root, file); err != nil {
@@ -38,6 +38,9 @@ func TestExecutorsFileUpsertReplacesByType(t *testing.T) {
 	}
 	if file.Pins[0].Version != "1.5.0" {
 		t.Errorf("pins[0].Version = %q, want 1.5.0", file.Pins[0].Version)
+	}
+	if file.Pins[0].ArtifactDigest != "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Errorf("pins[0].ArtifactDigest = %q, want retained artifact digest", file.Pins[0].ArtifactDigest)
 	}
 	if file.Pins[0].Registry != "github" {
 		t.Errorf("pins[0].Registry = %q, want github", file.Pins[0].Registry)

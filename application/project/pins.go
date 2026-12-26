@@ -24,6 +24,7 @@ type ExecutorPin struct {
 
 	// Digest is the verified artifact digest recorded at install time.
 	Digest string `json:"digest,omitempty"`
+	ArtifactDigest string `json:"artifactDigest,omitempty"`
 }
 
 // ExecutorsFile is the project-pinned executor requirement record persisted to

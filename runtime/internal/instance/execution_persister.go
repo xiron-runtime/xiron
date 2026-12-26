@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
+	shared "github.com/xiron-runtime/xiron/shared/types/core"
 )
 
 // stateChangingEventTypes are the event kinds after which an execution
@@ -72,36 +74,14 @@ func (p *executionPersister) Run(ctx context.Context) error {
 			if !isStateChanging(received.Type) {
 				continue
 			}
-			execution, err := p.store.Get(ctx, received.Metadata.ExecutionID)
-			if errors.Is(err, storage.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				slog.Error("load execution for persistence",
+			if err := p.persistUntilCommitted(ctx, received.Metadata.ExecutionID); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				slog.Error("persist execution snapshot stopped retrying",
 					slog.String("execution_id", string(received.Metadata.ExecutionID)),
 					slog.String("error", err.Error()),
 				)
-				continue
-			}
-			var persistErr error
-			if p.leaseRevision != 0 {
-				fenced, ok := p.store.(interface {
-					SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
-				})
-				if !ok {
-					persistErr = fmt.Errorf("execution repository does not support fenced transitions")
-				} else {
-					persistErr = fenced.SaveTransition(ctx, execution, nil, p.ownerID, p.leaseRevision)
-				}
-			} else {
-				persistErr = p.store.Save(ctx, execution)
-			}
-			if persistErr != nil {
-				slog.Error("persist execution snapshot",
-					slog.String("execution_id", string(execution.ID)),
-					slog.String("error", persistErr.Error()),
-				)
-				continue
 			}
 		}
 	}
@@ -114,4 +94,65 @@ func isStateChanging(eventType event.Type) bool {
 		}
 	}
 	return false
+}
+
+
+// persistUntilCommitted retries transient repository failures without dropping
+// the event that triggered persistence. Every attempt reloads the latest
+// snapshot, coalescing events accumulated during an outage into a fresh write.
+// Keeping the consumer blocked also applies backpressure to publishers instead
+// of silently losing state-changing notifications.
+func (p *executionPersister) persistUntilCommitted(ctx context.Context, executionID shared.ID) error {
+	return retryPersistence(ctx, func() error {
+		execution, err := p.store.Get(ctx, executionID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if p.leaseRevision != 0 {
+			fenced, ok := p.store.(interface {
+				SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
+			})
+			if !ok {
+				return fmt.Errorf("execution repository does not support fenced transitions")
+			}
+			return fenced.SaveTransition(ctx, execution, nil, p.ownerID, p.leaseRevision)
+		}
+		return p.store.Save(ctx, execution)
+	})
+}
+
+// retryPersistence uses capped exponential backoff and remains interruptible by
+// instance shutdown. The final error is retained with the cancellation cause
+// for diagnostics when a retry loop is deliberately stopped.
+func retryPersistence(ctx context.Context, persist func() error) error {
+	const initialBackoff = 25 * time.Millisecond
+	const maximumBackoff = time.Second
+	backoff := initialBackoff
+	var lastErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(lastErr, err)
+		}
+		if err := persist(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return errors.Join(lastErr, ctx.Err())
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maximumBackoff {
+			backoff = maximumBackoff
+		}
+	}
 }

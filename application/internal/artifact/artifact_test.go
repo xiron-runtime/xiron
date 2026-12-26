@@ -709,3 +709,56 @@ func TestDigestTreeExcludingMetadata(t *testing.T) {
 		t.Fatal("non-normalized exclusion accepted")
 	}
 }
+
+
+func TestExtractTarGzWithLimitsRejectsBeforeWriting(t *testing.T) {
+	tests := []struct {
+		name   string
+		limits ArchiveLimits
+	}{
+		{name: "entry count", limits: ArchiveLimits{MaxEntries: 1}},
+		{name: "aggregate expanded bytes", limits: ArchiveLimits{MaxTotalBytes: 4}},
+		{name: "individual file bytes", limits: ArchiveLimits{MaxFileBytes: 2}},
+		{name: "path bytes", limits: ArchiveLimits{MaxPathBytes: 5}},
+		{name: "path depth", limits: ArchiveLimits{MaxPathDepth: 1}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			archive := filepath.Join(dir, "bounded.tar.gz")
+			writeArchiveEntries(t, archive, []archiveEntry{
+				{header: tar.Header{Name: "pkg/bin/runtime", Mode: 0o755}, body: "123"},
+				{header: tar.Header{Name: "pkg/data", Mode: 0o644}, body: "45"},
+			})
+			dst := filepath.Join(dir, "out")
+			err := ExtractTarGzWithLimits(archive, dst, tc.limits)
+			if !errors.Is(err, ErrArchiveLimitExceeded) {
+				t.Fatalf("want ErrArchiveLimitExceeded, got %v", err)
+			}
+			if _, statErr := os.Stat(filepath.Join(dst, "bin", "runtime")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("preflight wrote destination content before rejecting archive: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestExtractTarGzWithLimitsAcceptsExactBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "exact.tar.gz")
+	writeArchiveEntries(t, archive, []archiveEntry{
+		{header: tar.Header{Name: "pkg/bin/runtime", Mode: 0o755}, body: "123"},
+		{header: tar.Header{Name: "pkg/data", Mode: 0o644}, body: "45"},
+	})
+	dst := filepath.Join(dir, "out")
+	limits := ArchiveLimits{MaxEntries: 2, MaxTotalBytes: 5, MaxFileBytes: 3, MaxPathBytes: len("pkg/bin/runtime"), MaxPathDepth: 3}
+	if err := ExtractTarGzWithLimits(archive, dst, limits); err != nil {
+		t.Fatalf("exact limits should accept archive: %v", err)
+	}
+}
+
+func TestExtractTarGzWithLimitsRejectsNegativeConfiguration(t *testing.T) {
+	err := ExtractTarGzWithLimits("unused", "unused", ArchiveLimits{MaxTotalBytes: -1})
+	if !errors.Is(err, ErrArchiveLimitExceeded) {
+		t.Fatalf("want ErrArchiveLimitExceeded, got %v", err)
+	}
+}

@@ -481,3 +481,32 @@ func TestInstallerReplaceValidationFailurePreservesPreviousGeneration(t *testing
 		t.Fatalf("last-known-good payload is missing after rejected Replace: %v", err)
 	}
 }
+
+
+func TestInstallerEnforcesConfiguredArchiveLimitsAndPreservesActiveGeneration(t *testing.T) {
+	root, manifest := writeInstallerReleaseSource(t, "example:echo", "1.0.0")
+	packed, err := executor.Pack(executor.PackOptions{SourceDir: root, OutputDir: filepath.Join(t.TempDir(), "dist")})
+	if err != nil { t.Fatalf("Pack: %v", err) }
+	store, err := execstore.NewFileassemblyStore(filepath.Join(t.TempDir(), "store"))
+	if err != nil { t.Fatal(err) }
+	installer := &executor.Installer{Store: store, Downloader: executor.NewHTTPDownloader()}
+	pkg := &executor.Package{
+		Type: packed.Type, Version: packed.Version, Registry: "local",
+		Artifact: executor.Artifact{URL: "file://" + packed.ArchivePath, Name: filepath.Base(packed.ArchivePath)},
+		Manifest: installerManifestBytes(t, manifest),
+	}
+	first, err := installer.Install(context.Background(), pkg)
+	if err != nil { t.Fatalf("initial install: %v", err) }
+	installer.ArchiveLimits = executor.ArchiveLimits{MaxEntries: 1}
+	if _, err := installer.Replace(context.Background(), pkg); !errors.Is(err, artifact.ErrArchiveLimitExceeded) {
+		t.Fatalf("replacement should fail at archive preflight, got %v", err)
+	}
+	active, err := store.Get(context.Background(), pkg.Type, pkg.Version)
+	if err != nil { t.Fatalf("active generation after rejected replacement: %v", err) }
+	if active.Digest != first.Installed.Digest {
+		t.Fatalf("rejected replacement changed active digest: got %s want %s", active.Digest, first.Installed.Digest)
+	}
+	if _, err := os.Stat(filepath.Join(active.RootDir, "runtime-bin")); err != nil {
+		t.Fatalf("last-known-good payload missing after limit rejection: %v", err)
+	}
+}

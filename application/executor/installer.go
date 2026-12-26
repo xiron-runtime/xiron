@@ -32,6 +32,10 @@ type Installer struct {
 	// Observer receives installation progress events. A nil observer keeps
 	// installation silent.
 	Observer Observer
+
+	// ArchiveLimits is an optional host-owned ceiling applied before and during
+	// archive extraction. Zero fields retain legacy unlimited behavior.
+	ArchiveLimits ArchiveLimits
 }
 
 // InstallResult reports what happened.
@@ -349,7 +353,7 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 		}
 
 		if IsArchive(dst) {
-			if err := ExtractTarGz(dst, stage); err != nil {
+			if err := ExtractTarGzWithLimits(dst, stage, i.ArchiveLimits); err != nil {
 				return fmt.Errorf("extract artifact archive: %w", err)
 			}
 			return nil

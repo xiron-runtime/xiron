@@ -6,6 +6,16 @@ import (
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
 )
 
+// ArchiveLimits bounds archive metadata and expanded payloads during installation.
+// Zero fields preserve compatibility and disable that individual ceiling.
+type ArchiveLimits struct {
+	MaxEntries    int
+	MaxTotalBytes int64
+	MaxFileBytes  int64
+	MaxPathBytes  int
+	MaxPathDepth  int
+}
+
 // IsArchive reports whether path is a gzip-compressed tarball.
 func IsArchive(path string) bool {
 	return artifact.IsArchive(path)
@@ -16,7 +26,14 @@ func IsArchive(path string) bool {
 // that directory is stripped so the payload lands directly in dst. Path
 // traversal outside dst is rejected with ErrManifestInvalid.
 func ExtractTarGz(archivePath, dst string) error {
-	if err := artifact.ExtractTarGz(archivePath, dst); err != nil {
+	return ExtractTarGzWithLimits(archivePath, dst, ArchiveLimits{})
+}
+
+// ExtractTarGzWithLimits applies host-owned limits while preserving the archive
+// validation and destination-confinement guarantees of ExtractTarGz.
+func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error {
+	internal := artifact.ArchiveLimits{MaxEntries: limits.MaxEntries, MaxTotalBytes: limits.MaxTotalBytes, MaxFileBytes: limits.MaxFileBytes, MaxPathBytes: limits.MaxPathBytes, MaxPathDepth: limits.MaxPathDepth}
+	if err := artifact.ExtractTarGzWithLimits(archivePath, dst, internal); err != nil {
 		if errors.Is(err, artifact.ErrManifestInvalid) {
 			return ErrManifestInvalid
 		}

@@ -93,12 +93,14 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	}
 	defer f.Close()
 
-
 	// Pass one validates every header and computes the common prefix without
 	// retaining file bodies. Keeping only metadata makes memory use proportional
 	// to the number of entries, not the total uncompressed archive size.
 	entries, prefix, err := inspectArchive(ctx, f, limits)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
@@ -122,7 +124,6 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 		return err
 	}
 	defer root.Close()
-
 
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable

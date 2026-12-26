@@ -453,6 +453,9 @@ func LoadBuildRecord(projectRoot, fingerprint string, out *BuildRecord) error {
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("decode build record: %w", err)
 	}
+	if out.Fingerprint != fingerprint {
+		return fmt.Errorf("build record fingerprint %q does not match directory %q", out.Fingerprint, fingerprint)
+	}
 	out.migrateLegacy()
 	return nil
 }

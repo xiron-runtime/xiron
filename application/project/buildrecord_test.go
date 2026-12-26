@@ -49,6 +49,21 @@ func TestSaveBuildRecordRejectsUnsafeOrMismatchedFingerprint(t *testing.T) {
 	}
 }
 
+func TestLoadBuildRecordRejectsFingerprintDirectoryMismatch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(BuildDir(root, "directory-id"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"fingerprint":"record-id","builtAt":"2026-01-01T00:00:00Z","assemblies":[]}`)
+	if err := os.WriteFile(BuildRecordPath(root, "directory-id"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var record BuildRecord
+	if err := LoadBuildRecord(root, "directory-id", &record); err == nil {
+		t.Fatal("LoadBuildRecord accepted a record stored under a different fingerprint")
+	}
+}
+
 func TestLoadCurrentPointerRejectsUnsafeFingerprint(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(CurrentPointerPath(root)), 0o755); err != nil {

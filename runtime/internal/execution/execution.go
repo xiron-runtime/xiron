@@ -272,11 +272,11 @@ func WithDispatchOwnershipConfirmation(ctx context.Context, confirm func(context
 // DispatchClaimIdentity identifies the exact intent generation and worker token
 // currently executing. It is distinct from runtime-owner identity.
 type DispatchClaimIdentity struct {
-	ExecutionID core.ID
-	CapabilityID core.ID
-	AttemptID core.ID
-	ClaimOwner string
-	RuntimeOwner string
+	ExecutionID   core.ID
+	CapabilityID  core.ID
+	AttemptID     core.ID
+	ClaimOwner    string
+	RuntimeOwner  string
 	OwnerRevision uint64
 }
 

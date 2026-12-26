@@ -204,7 +204,8 @@ func TestDispatchOwnershipConfirmationWaitsForTransitionGuard(t *testing.T) {
 		t.Fatalf("second transition: %v", err)
 	}
 }
-\nfunc claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
+
+func claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
 	return &types.ExecutionBlueprint{
 		Metadata: core.Metadata{ID: "bp", Name: "claim", Version: "1.0.0"},
 		Nodes: map[core.ID]types.ExecutionNode{capabilityID: {

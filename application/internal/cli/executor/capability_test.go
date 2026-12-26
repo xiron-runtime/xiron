@@ -15,8 +15,8 @@ import (
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
-	"github.com/xiron-runtime/xiron/application/project"
 	"github.com/xiron-runtime/xiron/application/internal/runtimectl"
+	"github.com/xiron-runtime/xiron/application/project"
 )
 
 func executeCommand(t *testing.T, cmd *cobra.Command, ctx context.Context, args ...string) (stdout, stderr string, err error) {
@@ -382,7 +382,7 @@ func TestPinInstalledRootsAndReplacesProjectArtifactReference(t *testing.T) {
 	storeRoot := filepath.Join(t.TempDir(), "executor-store")
 	ctx := config.NewContext(context.Background(), config.Config{
 		ProjectDir: projectRoot,
-		Executors: config.ExecutorsConfig{StoreDir: storeRoot},
+		Executors:  config.ExecutorsConfig{StoreDir: storeRoot},
 	})
 	firstDigest := "sha256:" + strings.Repeat("a", 64)
 	secondDigest := "sha256:" + strings.Repeat("b", 64)

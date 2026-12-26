@@ -20,9 +20,9 @@ import (
 // A claim succeeds at most once, which is exactly the guarantee the engine relies
 // on to avoid dispatching the same ready capability twice.
 type claimCommitter struct {
-	mu        sync.Mutex
-	available map[string]bool
-	claimed   map[string]bool
+	mu            sync.Mutex
+	available     map[string]bool
+	claimed       map[string]bool
 	renewals      chan struct{}
 	renewErr      error
 	renewErrAfter int

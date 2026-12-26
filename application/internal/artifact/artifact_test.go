@@ -738,6 +738,9 @@ func TestExtractTarGzWithLimitsRejectsBeforeWriting(t *testing.T) {
 			if _, statErr := os.Stat(filepath.Join(dst, "bin", "runtime")); !errors.Is(statErr, os.ErrNotExist) {
 				t.Fatalf("preflight wrote destination content before rejecting archive: %v", statErr)
 			}
+			if _, statErr := os.Lstat(dst); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("preflight created destination before rejecting archive: %v", statErr)
+			}
 		})
 	}
 }

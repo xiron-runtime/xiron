@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/xiron-runtime/xiron/application/config"
-	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/application/internal/cli/command"
 	"github.com/xiron-runtime/xiron/application/internal/cli/progress"
 	"github.com/xiron-runtime/xiron/application/internal/ref"

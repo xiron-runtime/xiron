@@ -46,8 +46,9 @@ type ReferencedObjectInfo struct {
 // are retained explicitly so callers can diagnose missing CAS objects without
 // confusing them with unreferenced objects or silently losing their owners.
 type ReferenceInventory struct {
-	Objects            []ReferencedObjectInfo `json:"objects"`
-	DanglingReferences []ObjectReference      `json:"dangling_references,omitempty"`
+	Objects              []ReferencedObjectInfo `json:"objects"`
+	UnreferencedObjects  []ObjectInfo           `json:"unreferenced_objects,omitempty"`
+	DanglingReferences   []ObjectReference      `json:"dangling_references,omitempty"`
 }
 
 // ReferenceCatalog stores reachability metadata separately from immutable blobs.
@@ -285,6 +286,9 @@ func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatal
 	for _, o := range objects {
 		matched := byDigest[o.Digest]
 		inventory.Objects = append(inventory.Objects, ReferencedObjectInfo{Object: o, References: matched})
+		if len(matched) == 0 {
+			inventory.UnreferencedObjects = append(inventory.UnreferencedObjects, o)
+		}
 		delete(byDigest, o.Digest)
 	}
 	for _, dangling := range byDigest {

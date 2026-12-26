@@ -15,6 +15,7 @@ type InstallRecord struct {
 	Type         string      `json:"type"`
 	Version      string      `json:"version"`
 	Digest       string      `json:"digest,omitempty"`
+	ArtifactDigest string      `json:"artifactDigest,omitempty"`
 	Registry     string      `json:"registry,omitempty"`
 	Platform     string      `json:"platform,omitempty"`
 	RootDir      string      `json:"rootDir"`
@@ -32,7 +33,8 @@ func RecordFor(i *Installed) InstallRecord {
 	return InstallRecord{
 		Type:         i.Type,
 		Version:      i.Version,
-		Digest:       i.Digest,
+		Digest:         i.Digest,
+		ArtifactDigest: i.ArtifactDigest,
 		Registry:     i.Registry,
 		Platform:     i.Platform,
 		RootDir:      i.RootDir,
@@ -50,7 +52,8 @@ func (r *InstallRecord) Installed() *Installed {
 	return &Installed{
 		Type:         r.Type,
 		Version:      r.Version,
-		Digest:       r.Digest,
+		Digest:         r.Digest,
+		ArtifactDigest: r.ArtifactDigest,
 		Registry:     r.Registry,
 		Platform:     r.Platform,
 		RootDir:      r.RootDir,

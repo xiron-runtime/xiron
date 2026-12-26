@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/xiron-runtime/xiron/shared/types/core"
 )
@@ -87,5 +88,81 @@ func TestBusCloseReleasesExecutionSubscriptions(t *testing.T) {
 	}
 	if err := bus.Publish(context.Background(), New(ExecutionStarted, exec, "", "", ExecutionStartedPayload{})); err != ErrBusClosed {
 		t.Fatalf("expected ErrBusClosed, got %v", err)
+	}
+}
+
+
+func TestBusCloseUnblocksPublishToFullSubscription(t *testing.T) {
+	bus := NewBus()
+	sub, err := bus.Subscribe(All, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Publish(context.Background(), New(ExecutionStarted, core.NewID("exec_"), "", "", ExecutionStartedPayload{})); err != nil {
+		t.Fatal(err)
+	}
+
+	published := make(chan error, 1)
+	go func() {
+		published <- bus.Publish(context.Background(), New(ExecutionStarted, core.NewID("exec_"), "", "", ExecutionStartedPayload{}))
+	}()
+	select {
+	case <-published:
+		t.Fatal("second publish unexpectedly passed the full subscriber buffer")
+	default:
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- bus.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked behind a publisher waiting on a full subscriber")
+	}
+	select {
+	case <-published:
+	case <-time.After(time.Second):
+		t.Fatal("blocked publisher was not released by Close")
+	}
+	if _, ok := <-sub.Events(); ok {
+		t.Fatal("subscriber channel remained open after Close")
+	}
+}
+
+func TestUnsubscribeUnblocksPublishToFullSubscription(t *testing.T) {
+	bus := NewBus()
+	sub, err := bus.Subscribe(All, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Publish(context.Background(), New(ExecutionStarted, core.NewID("exec_"), "", "", ExecutionStartedPayload{})); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan error, 1)
+	go func() {
+		published <- bus.Publish(context.Background(), New(ExecutionStarted, core.NewID("exec_"), "", "", ExecutionStartedPayload{}))
+	}()
+	select {
+	case <-published:
+		t.Fatal("second publish unexpectedly passed the full subscriber buffer")
+	default:
+	}
+	unsubscribed := make(chan error, 1)
+	go func() { unsubscribed <- sub.Close() }()
+	select {
+	case err := <-unsubscribed:
+		if err != nil {
+			t.Fatalf("Unsubscribe: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Unsubscribe blocked behind a publisher waiting on a full subscriber")
+	}
+	select {
+	case <-published:
+	case <-time.After(time.Second):
+		t.Fatal("blocked publisher was not released by Unsubscribe")
 	}
 }

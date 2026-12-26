@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"errors"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -243,6 +244,8 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 		return err
 	}
 	owner := projectArtifactOwner(cfg.ProjectDir, installed.Type)
+	newReference := pin.ArtifactDigest != "" &&
+		(previous == nil || previous.ArtifactDigest != pin.ArtifactDigest)
 	if pin.ArtifactDigest != "" {
 		if err := refs.Register(ctx, artifact.ReferenceProjectLock, owner, pin.ArtifactDigest); err != nil {
 			return fmt.Errorf("register project artifact reference: %w", err)
@@ -250,7 +253,16 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 	}
 	pins.Upsert(pin)
 	if err := project.SaveExecutorsFile(cfg.ProjectDir, pins); err != nil {
-		return fmt.Errorf("pin executor %s@%s: %w", installed.Type, installed.Version, err)
+		publishErr := fmt.Errorf("pin executor %s@%s: %w", installed.Type, installed.Version, err)
+		if newReference {
+			// The lock file was not published, so this newly registered root
+			// must not survive as an orphan. Keep an existing root untouched
+			// when the previous pin already named the same artifact.
+			if removeErr := refs.Remove(ctx, artifact.ReferenceProjectLock, owner, pin.ArtifactDigest); removeErr != nil {
+				return errors.Join(publishErr, fmt.Errorf("roll back project artifact reference: %w", removeErr))
+			}
+		}
+		return publishErr
 	}
 	if previous != nil && previous.ArtifactDigest != "" && previous.ArtifactDigest != pin.ArtifactDigest {
 		if err := refs.Remove(ctx, artifact.ReferenceProjectLock, owner, previous.ArtifactDigest); err != nil {

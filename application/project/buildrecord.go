@@ -234,7 +234,9 @@ func retainBuildArtifacts(projectRoot, fingerprint string, record *BuildRecord) 
 			continue
 		}
 		manifestPath, err := resolveBuildManifestPath(root, assembly.ManifestPath)
-		if err != nil { return fmt.Errorf("resolve manifest for assembly %q: %w", assembly.Name, err) }
+		if err != nil {
+			return fmt.Errorf("resolve manifest for assembly %q: %w", assembly.Name, err)
+		}
 		digest, err := artifact.DigestFile(manifestPath)
 		if err != nil {
 			return fmt.Errorf("digest manifest for assembly %q: %w", assembly.Name, err)

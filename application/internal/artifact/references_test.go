@@ -191,7 +191,6 @@ func stringsOf(ch byte, n int) string {
 	return string(b)
 }
 
-
 func TestInventoryWithReferencesSeparatesVerifiedCandidatesFromUnsafeEntries(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

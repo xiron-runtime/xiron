@@ -39,6 +39,10 @@ const DefaultDispatchLease = 30 * time.Second
 // cancellation does not leave a claim behind.
 const dispatchCompleteTimeout = 5 * time.Second
 
+// errDispatchLeaseUnconfirmed marks an invocation whose durable claim could no longer be renewed.
+// Its result must not be committed: a replacement worker may already own the intent.
+var errDispatchLeaseUnconfirmed = errors.New("dispatch lease ownership could not be confirmed")
+
 type ExecutorEngine struct {
 	bus           contracts.EventBus
 	registry      contracts.ExecutorRegistry
@@ -312,11 +316,17 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 				return nil
 			}
 			nextAttemptAt := time.Now().UTC().Add(retry.delay)
-			if err := e.waitLifecycle.BeginRetryWait(ctx, execution.ID, capabilityID, nextAttemptAt); err != nil {
+			if err := e.waitLifecycle.BeginRetryWait(invocationCtx, execution.ID, capabilityID, nextAttemptAt); err != nil {
 				return fmt.Errorf("begin retry wait for capability %s: %w", capabilityID, err)
 			}
 			return errRetryDeferred
 		})
+	// A runtime is allowed to return after cancellation (for example, when it
+	// cannot interrupt an external operation). Never let that late outcome
+	// mutate the execution after the dispatch claim has been lost.
+	if errors.Is(context.Cause(invocationCtx), errDispatchLeaseUnconfirmed) {
+		return
+	}
 	if err != nil {
 		// A deferred retry is not an outcome: its worker and dispatch claim are
 		// released by the surrounding defers, and no terminal event is emitted.
@@ -342,7 +352,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		}
 		// EnterWait uses the engine's context, not the attempt context: the
 		// wait must survive an attempt whose deadline or cancellation ended.
-		if err := e.waitLifecycle.EnterWait(ctx, execution.ID, capabilityID, spec); err != nil {
+		if err := e.waitLifecycle.EnterWait(invocationCtx, execution.ID, capabilityID, spec); err != nil {
 			e.publishFailure(ctx, execution, capabilityID, err)
 			return
 		}
@@ -418,7 +428,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		return ctx, func() {}, false, nil
 	}
 
-	claimCtx, cancelClaim := context.WithCancel(ctx)
+	claimCtx, cancelClaim := context.WithCancelCause(ctx)
 	stopRenewal, renewalDone := make(chan struct{}), make(chan struct{})
 	renewer, canRenew := e.committer.(contracts.DispatchLeaseRenewer)
 	fencedRenewer, canRenewFenced := e.committer.(contracts.FencedDispatchLeaseRenewer)
@@ -450,7 +460,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 							slog.String("capability_id", string(capabilityID)),
 							slog.String("error", err.Error()),
 						)
-						cancelClaim()
+						cancelClaim(errors.Join(errDispatchLeaseUnconfirmed, err))
 						return
 					}
 				}
@@ -463,7 +473,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	return claimCtx, func() {
 		close(stopRenewal)
 		<-renewalDone
-		cancelClaim()
+		cancelClaim(nil)
 		completeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchCompleteTimeout)
 		defer cancel()
 		var completeErr error

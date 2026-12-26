@@ -440,6 +440,46 @@ func TestEngineCancelsInvocationWhenLeaseRenewalFails(t *testing.T) {
 	}
 }
 
+func TestClaimDispatchPreservesLeaseLossCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	execution, err := exec.NewExecution(claimBlueprint("cap"), core.NewID("corr_"), "inst_1", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer := newClaimCommitter()
+	committer.allow(execution.ID, "cap", attemptID)
+	committer.renewErr = exec.ErrDispatchIntentLeaseLost
+	engineInstance := &ExecutorEngine{
+		committer: committer,
+		owner: "engine_test",
+		dispatchLease: 30 * time.Millisecond,
+	}
+	claimCtx, release, claimed, err := engineInstance.claimDispatch(ctx, execution, "cap", invocation{})
+	if err != nil || !claimed {
+		t.Fatalf("claimDispatch = claimed %v, err %v; want a claim", claimed, err)
+	}
+	defer release()
+	select {
+	case <-claimCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("claim context was not cancelled after lease loss")
+	}
+	if !errors.Is(context.Cause(claimCtx), errDispatchLeaseUnconfirmed) {
+		t.Fatalf("claim cancellation cause = %v, want lease ownership failure", context.Cause(claimCtx))
+	}
+	if !errors.Is(context.Cause(claimCtx), exec.ErrDispatchIntentLeaseLost) {
+		t.Fatalf("claim cancellation cause = %v, want underlying lease-loss error", context.Cause(claimCtx))
+	}
+}
+
 func TestRenewDispatchLeaseRetriesTransientFailure(t *testing.T) {
 	calls := 0
 	err := renewDispatchLease(context.Background(), 100*time.Millisecond, func(context.Context) error {

@@ -23,8 +23,10 @@ type claimCommitter struct {
 	mu        sync.Mutex
 	available map[string]bool
 	claimed   map[string]bool
-	renewals  chan struct{}
-	renewErr  error
+	renewals      chan struct{}
+	renewErr      error
+	renewErrAfter int
+	renewCount    int
 }
 
 func newClaimCommitter() *claimCommitter {
@@ -32,13 +34,21 @@ func newClaimCommitter() *claimCommitter {
 }
 
 func (c *claimCommitter) RenewDispatchIntent(context.Context, core.ID, core.ID, core.ID, string, time.Duration) error {
+	c.mu.Lock()
+	c.renewCount++
+	count := c.renewCount
+	err := c.renewErr
+	if c.renewErrAfter > 0 && count <= c.renewErrAfter {
+		err = nil
+	}
+	c.mu.Unlock()
 	if c.renewals != nil {
 		select {
 		case c.renewals <- struct{}{}:
 		default:
 		}
 	}
-	return c.renewErr
+	return err
 }
 
 func claimKey(executionID, capabilityID, attemptID core.ID) string {
@@ -384,10 +394,16 @@ func TestEngineRenewsDispatchLeaseDuringLongRunningInvocation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("capability did not start")
 	}
+	// The engine performs one immediate ownership confirmation before starting
+	// the runtime. Drain that confirmation and require a subsequent heartbeat.
+	select {
+	case <-committer.renewals:
+	default:
+	}
 	select {
 	case <-committer.renewals:
 	case <-time.After(2 * time.Second):
-		t.Fatal("engine did not renew the live dispatch lease")
+		t.Fatal("engine did not renew the live dispatch lease after startup")
 	}
 	if got := runtime.count(); got != 1 {
 		t.Fatalf("invocations = %d, want 1 while lease renewal is active", got)
@@ -408,6 +424,7 @@ func TestEngineCancelsInvocationWhenLeaseRenewalFails(t *testing.T) {
 	runtime := newGatedRuntime()
 	committer := newClaimCommitter()
 	committer.renewErr = context.DeadlineExceeded
+	committer.renewErrAfter = 1
 
 	engineInstance, err := NewExecutorEngine(
 		bus, singleRuntimeRegistry{runtime: runtime}, store, scopes, 2, time.Second,
@@ -507,6 +524,7 @@ func TestEngineDoesNotCommitLateSuccessAfterDispatchLeaseLoss(t *testing.T) {
 	committer := newClaimCommitter()
 	committer.renewals = make(chan struct{}, 2)
 	committer.renewErr = exec.ErrDispatchIntentLeaseLost
+	committer.renewErrAfter = 1
 	engineInstance, err := NewExecutorEngine(
 		bus, singleRuntimeRegistry{runtime: runtime}, store, scopes, 2, time.Second,
 		WithTransitionCommitter(committer), WithDispatchLease(30*time.Millisecond),

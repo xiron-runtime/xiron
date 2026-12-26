@@ -375,6 +375,18 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	if e.committer == nil {
 		return ctx, func() {}, true, nil
 	}
+
+	// Durable claims must remain owned for the full invocation. A committer
+	// that can claim but cannot renew would silently let long-running work lose
+	// its lease and execute concurrently with a replacement worker. Validate
+	// the appropriate renewal contract before acquiring the claim.
+	if e.ownerRevision != 0 {
+		if _, ok := e.committer.(contracts.FencedDispatchLeaseRenewer); !ok {
+			return nil, nil, false, fmt.Errorf("durable dispatch committer does not support fenced lease renewal")
+		}
+	} else if _, ok := e.committer.(contracts.DispatchLeaseRenewer); !ok {
+		return nil, nil, false, fmt.Errorf("durable dispatch committer does not support lease renewal")
+	}
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
 	// Every claim gets a distinct token. The runtime owner remains the fencing

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,47 @@ func claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
 			Configurations: emptyConfigurations{},
 		}},
 		EntryCapabilityIDs: []core.ID{capabilityID},
+	}
+}
+
+// nonRenewingCommitter intentionally exposes only the base durable contract.
+// It models a backend that can claim work but cannot keep long-running claims
+// alive; the engine must reject it before taking ownership.
+type nonRenewingCommitter struct {
+	contracts.TransitionCommitter
+}
+
+// TestClaimDispatchRejectsCommittersWithoutLeaseRenewal verifies the engine
+// never starts durable work with a claim it cannot keep alive.
+func TestClaimDispatchRejectsCommittersWithoutLeaseRenewal(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("cap"), core.NewID("corr_"), "inst_1", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer := newClaimCommitter()
+	committer.allow(execution.ID, "cap", attemptID)
+	engineInstance := &ExecutorEngine{
+		committer: nonRenewingCommitter{TransitionCommitter: committer},
+		owner: "engine_test",
+	}
+	_, _, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap", invocation{})
+	if err == nil || !strings.Contains(err.Error(), "does not support lease renewal") {
+		t.Fatalf("claimDispatch error = %v, want missing-renewal contract error", err)
+	}
+	if claimed {
+		t.Fatal("claimDispatch reported a claim despite missing renewal support")
+	}
+	committer.mu.Lock()
+	defer committer.mu.Unlock()
+	if len(committer.claimed) != 0 {
+		t.Fatalf("committer acquired claims %v before rejecting missing renewal support", committer.claimed)
 	}
 }
 

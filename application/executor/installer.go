@@ -77,7 +77,9 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	artifactPath := filepath.Join(stage, ".artifact")
 	if artifactInfo, statErr := os.Lstat(artifactPath); statErr == nil && artifactInfo.Mode().IsRegular() {
 		pkg.ArtifactDigest, err = artifact.DigestFile(artifactPath)
-		if err != nil { return nil, fmt.Errorf("digest staged executor archive: %w", err) }
+		if err != nil {
+			return nil, fmt.Errorf("digest staged executor archive: %w", err)
+		}
 	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect staged executor archive: %w", statErr)
 	} else {
@@ -187,23 +189,23 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	}
 
 	rec := RecordFor(&Installed{
-		Type         : pkg.Type,
-		Version      : pkg.Version,
-		Digest       : pkg.Digest,
-		ArtifactDigest : pkg.ArtifactDigest,
-		Registry     : pkg.Registry,
-		Platform     : PlatformForRuntime(m.Runtime.Type),
-		RootDir      : finalDir,
-		ManifestPath : filepath.Join(finalDir, ManifestFile),
-		ArtifactPath : finalDir,
-		Runtime      : RuntimeSpec{
-			Type         : m.Runtime.Type,
-			Entrypoint   : entrypoint,
-			Protocol     : m.Runtime.Protocol,
-			MaxWorkers   : m.Runtime.MaxWorkers,
+		Type:           pkg.Type,
+		Version:        pkg.Version,
+		Digest:         pkg.Digest,
+		ArtifactDigest: pkg.ArtifactDigest,
+		Registry:       pkg.Registry,
+		Platform:       PlatformForRuntime(m.Runtime.Type),
+		RootDir:        finalDir,
+		ManifestPath:   filepath.Join(finalDir, ManifestFile),
+		ArtifactPath:   finalDir,
+		Runtime: RuntimeSpec{
+			Type:       m.Runtime.Type,
+			Entrypoint: entrypoint,
+			Protocol:   m.Runtime.Protocol,
+			MaxWorkers: m.Runtime.MaxWorkers,
 		},
-		Capabilities : m.Capabilities,
-		Features     : m.Features,
+		Capabilities:   m.Capabilities,
+		Features:       m.Features,
 	})
 	if err := WriteInstallRecord(filepath.Join(manifestDir, InstallFile), rec); err != nil {
 		return nil, err

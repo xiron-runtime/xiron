@@ -1,12 +1,14 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/shared/types/protocol"
 	providertypes "github.com/xiron-runtime/xiron/shared/types/provider"
 )
@@ -265,5 +267,44 @@ func TestFingerprintDefaultsToImplicitRootScan(t *testing.T) {
 	_, err := ComputeFingerprint(FingerprintInputs{Sources: []string{filepath.Join(root, "missing")}})
 	if err == nil {
 		t.Fatal("expected error for a declared but missing Sources root")
+	}
+}
+
+func TestBuildRecordRetainsManifestInCAS(t *testing.T) {
+	root := t.TempDir()
+	fingerprint := "build-retention"
+	manifestPath := filepath.Join(".xiron", "assemblies", "demo", "manifest.json")
+	writeFile(t, filepath.Join(root, manifestPath), `{"name":"demo","version":"1.0.0"}`)
+	record := BuildRecord{
+		Fingerprint: fingerprint,
+		Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifestPath)}},
+	}
+	if err := SaveBuildRecord(root, fingerprint, record); err != nil {
+		t.Fatal(err)
+	}
+	var got BuildRecord
+	if err := LoadBuildRecord(root, fingerprint, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Assemblies) != 1 || got.Assemblies[0].ArtifactDigest == "" {
+		t.Fatalf("build manifest digest was not persisted: %+v", got.Assemblies)
+	}
+	cas, err := artifact.NewFileCAS(filepath.Join(root, xironDirectory, "objects", "builds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := cas.Lookup(context.Background(), got.Assemblies[0].ArtifactDigest); err != nil || !found {
+		t.Fatalf("manifest CAS lookup found=%v err=%v", found, err)
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].Kind != artifact.ReferenceBuildArtifact || refs[0].Digest != got.Assemblies[0].ArtifactDigest {
+		t.Fatalf("unexpected build artifact references: %+v", refs)
 	}
 }

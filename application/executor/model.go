@@ -18,6 +18,9 @@ type Package struct {
 	// Digest is the content digest of the artifact (sha256:...).
 	Digest string
 
+	// ArtifactDigest is the digest of the downloaded archive in the shared CAS.
+	ArtifactDigest string
+
 	// Registry is the registry that supplied this package.
 	Registry string
 
@@ -109,6 +112,10 @@ type Installed struct {
 
 	// Digest is the content digest recorded at install time.
 	Digest string
+
+	// ArtifactDigest is the SHA-256 digest of the downloaded archive retained
+	// in the shared archive CAS. It is empty for directory-only packages.
+	ArtifactDigest string
 
 	// Registry is the registry that supplied the package.
 	Registry string

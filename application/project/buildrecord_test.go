@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,5 +307,89 @@ func TestBuildRecordRetainsManifestInCAS(t *testing.T) {
 	}
 	if len(refs) != 1 || refs[0].Kind != artifact.ReferenceBuildArtifact || refs[0].Digest != got.Assemblies[0].ArtifactDigest {
 		t.Fatalf("unexpected build artifact references: %+v", refs)
+	}
+}
+
+
+func TestPruneBuildRecordsPreservesCurrentAndRemovesOnlyObsoleteRoots(t *testing.T) {
+	root := t.TempDir()
+	builtAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, fingerprint := range []string{"build-old", "build-middle", "build-new"} {
+		manifest := filepath.Join(".xiron", "assemblies", "demo", fingerprint+".json")
+		writeFile(t, filepath.Join(root, manifest), `{"fingerprint":"`+fingerprint+`"}`)
+		record := BuildRecord{
+			Fingerprint: fingerprint,
+			BuiltAt: builtAt.Add(time.Duration(i) * time.Hour),
+			Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
+		}
+		if err := SaveBuildRecord(root, fingerprint, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The active build is older than the newest build and must survive even
+	// when the requested retention count is one.
+	if err := SaveCurrentPointer(root, "build-old"); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := PruneBuildRecords(root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != "build-middle" {
+		t.Fatalf("unexpected pruned builds: %v", removed)
+	}
+	for _, fingerprint := range []string{"build-old", "build-new"} {
+		if _, err := os.Stat(BuildRecordPath(root, fingerprint)); err != nil {
+			t.Fatalf("protected build %q was removed: %v", fingerprint, err)
+		}
+	}
+	if _, err := os.Stat(BuildDir(root, "build-middle")); !os.IsNotExist(err) {
+		t.Fatalf("obsolete build directory still exists, err=%v", err)
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 {
+		t.Fatalf("expected references for only retained builds, got %+v", refs)
+	}
+	for _, ref := range refs {
+		if strings.Contains(ref.Owner, "build-middle") {
+			t.Fatalf("obsolete build reference remains: %+v", ref)
+		}
+	}
+	removed, err = PruneBuildRecords(root, 1)
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("prune should be idempotent, removed=%v err=%v", removed, err)
+	}
+}
+
+func TestPruneBuildRecordsFailsClosedOnCorruptBuild(t *testing.T) {
+	root := t.TempDir()
+	for _, fingerprint := range []string{"valid-old", "corrupt-new"} {
+		if err := os.MkdirAll(BuildDir(root, fingerprint), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := BuildRecord{Fingerprint: "valid-old", BuiltAt: time.Unix(1, 0).UTC()}
+	if err := SaveBuildRecord(root, valid.Fingerprint, valid); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, BuildRecordPath(root, "corrupt-new"), "not-json")
+	if _, err := PruneBuildRecords(root, 1); err == nil {
+		t.Fatal("expected corrupt build record to abort pruning")
+	}
+	if _, err := os.Stat(BuildRecordPath(root, "valid-old")); err != nil {
+		t.Fatalf("valid build was deleted despite validation failure: %v", err)
+	}
+}
+
+func TestPruneBuildRecordsRequiresPositiveRetention(t *testing.T) {
+	if _, err := PruneBuildRecords(t.TempDir(), 0); err == nil {
+		t.Fatal("expected zero retention to be rejected")
 	}
 }

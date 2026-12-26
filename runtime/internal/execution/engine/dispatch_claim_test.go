@@ -458,8 +458,8 @@ func TestClaimDispatchPreservesLeaseLossCause(t *testing.T) {
 	committer.allow(execution.ID, "cap", attemptID)
 	committer.renewErr = exec.ErrDispatchIntentLeaseLost
 	engineInstance := &ExecutorEngine{
-		committer: committer,
-		owner: "engine_test",
+		committer:    committer,
+		owner:        "engine_test",
 		dispatchLease: 30 * time.Millisecond,
 	}
 	claimCtx, release, claimed, err := engineInstance.claimDispatch(ctx, execution, "cap", invocation{})

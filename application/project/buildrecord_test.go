@@ -583,7 +583,7 @@ func TestPruneBuildRecordsReconcilesOrphanedArtifactReferences(t *testing.T) {
 	record := BuildRecord{
 		Fingerprint: "retained-build",
 		BuiltAt:     time.Unix(10, 0).UTC(),
-		Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
+		Assemblies:  []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
 	}
 	if err := SaveBuildRecord(root, record.Fingerprint, record); err != nil {
 		t.Fatal(err)

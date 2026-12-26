@@ -353,7 +353,7 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 		}
 
 		if IsArchive(dst) {
-			if err := ExtractTarGzWithLimits(dst, stage, i.ArchiveLimits); err != nil {
+			if err := ExtractTarGzContextWithLimits(ctx, dst, stage, i.ArchiveLimits); err != nil {
 				return fmt.Errorf("extract artifact archive: %w", err)
 			}
 			return nil

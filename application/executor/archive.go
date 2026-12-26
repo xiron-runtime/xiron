@@ -2,6 +2,7 @@ package executor
 
 import (
 	"errors"
+	"context"
 
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
 )
@@ -37,8 +38,13 @@ func ExtractTarGz(archivePath, dst string) error {
 // ExtractTarGzWithLimits applies host-owned limits while preserving the archive
 // validation and destination-confinement guarantees of ExtractTarGz.
 func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error {
+	return ExtractTarGzContextWithLimits(context.Background(), archivePath, dst, limits)
+}
+
+// ExtractTarGzContextWithLimits extracts with cancellation and host-owned limits.
+func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string, limits ArchiveLimits) error {
 	internal := artifact.ArchiveLimits{MaxEntries: limits.MaxEntries, MaxTotalBytes: limits.MaxTotalBytes, MaxFileBytes: limits.MaxFileBytes, MaxPathBytes: limits.MaxPathBytes, MaxPathDepth: limits.MaxPathDepth}
-	if err := artifact.ExtractTarGzWithLimits(archivePath, dst, internal); err != nil {
+	if err := artifact.ExtractTarGzContextWithLimits(ctx, archivePath, dst, internal); err != nil {
 		if errors.Is(err, artifact.ErrManifestInvalid) {
 			return ErrManifestInvalid
 		}

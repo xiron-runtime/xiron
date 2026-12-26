@@ -3,6 +3,7 @@ package artifact
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -73,6 +74,16 @@ func ExtractTarGz(archivePath, dst string) error {
 // All limits are checked during preflight before the destination is modified,
 // then rechecked while streaming the second pass.
 func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error {
+	return ExtractTarGzContextWithLimits(context.Background(), archivePath, dst, limits)
+}
+
+// ExtractTarGzContextWithLimits extracts an archive with host-owned resource limits
+// and stops promptly when ctx is cancelled, including during gzip decompression
+// and file-body streaming. Cancellation before extraction leaves dst untouched.
+func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string, limits ArchiveLimits) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := limits.validate(); err != nil {
 		return err
 	}
@@ -106,7 +117,7 @@ func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error
 	// Pass one validates every header and computes the common prefix without
 	// retaining file bodies. Keeping only metadata makes memory use proportional
 	// to the number of entries, not the total uncompressed archive size.
-	entries, prefix, err := inspectArchive(f, limits)
+	entries, prefix, err := inspectArchive(ctx, f, limits)
 	if err != nil {
 		return err
 	}
@@ -114,7 +125,7 @@ func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable
 	// path-replacement race between validation and extraction.
-	tr, gz, err := newTarReader(f)
+	tr, gz, err := newTarReader(ctx, f)
 	if err != nil {
 		return err
 	}
@@ -122,6 +133,9 @@ func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error
 
 	var extractedBytes int64
 	for index, expected := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hdr, err := tr.Next()
 		if err != nil {
 			return fmt.Errorf("read archive entry %d during extraction: %w", index+1, err)
@@ -196,19 +210,31 @@ type archiveEntryMetadata struct {
 	size int64
 }
 
-func newTarReader(f *os.File) (*tar.Reader, *gzip.Reader, error) {
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func newTarReader(ctx context.Context, f *os.File) (*tar.Reader, *gzip.Reader, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, err
 	}
-	gz, err := gzip.NewReader(f)
+	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: f})
 	if err != nil {
 		return nil, nil, err
 	}
 	return tar.NewReader(gz), gz, nil
 }
 
-func inspectArchive(f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, string, error) {
-	tr, gz, err := newTarReader(f)
+func inspectArchive(ctx context.Context, f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, string, error) {
+	tr, gz, err := newTarReader(ctx, f)
 	if err != nil {
 		return nil, "", err
 	}
@@ -217,6 +243,9 @@ func inspectArchive(f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, s
 	var entries []archiveEntryMetadata
 	var expandedBytes int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break

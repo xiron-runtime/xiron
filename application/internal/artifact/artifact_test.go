@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/tar"
+	"context"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -759,5 +760,24 @@ func TestExtractTarGzWithLimitsRejectsNegativeConfiguration(t *testing.T) {
 	err := ExtractTarGzWithLimits("unused", "unused", ArchiveLimits{MaxTotalBytes: -1})
 	if !errors.Is(err, ErrArchiveLimitExceeded) {
 		t.Fatalf("want ErrArchiveLimitExceeded, got %v", err)
+	}
+}
+
+
+func TestExtractTarGzContextWithLimitsHonorsCancellationBeforeWrites(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "cancelled.tar.gz")
+	writeArchiveEntries(t, archive, []archiveEntry{
+		{header: tar.Header{Name: "pkg/bin/runtime", Mode: 0o755}, body: "payload"},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dst := filepath.Join(dir, "out")
+	err := ExtractTarGzContextWithLimits(ctx, archive, dst, ArchiveLimits{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if _, statErr := os.Lstat(dst); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("cancelled extraction created destination: %v", statErr)
 	}
 }

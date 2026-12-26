@@ -155,7 +155,7 @@ func TestReferenceCatalogRejectsMissingCreationTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "invalid.json")
-	data := []byte(\`{"kind":"project-lock","owner":"/repo","digest":"sha256:\` + stringsOf('e', 64) + \`"}\`)
+	data := []byte(`{"kind":"project-lock","owner":"/repo","digest":"sha256:` + stringsOf('e', 64) + `"}`)
 	if err = os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}

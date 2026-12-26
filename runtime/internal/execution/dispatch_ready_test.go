@@ -74,6 +74,23 @@ func dispatchIntentForInstance(t *testing.T, store *ExecutionStore, instanceID s
 	return NewDispatchIntent(exec.ID, shared.NewID("cap_"), shared.NewID("att_"))
 }
 
+func readDispatchIntent(t *testing.T, store storage.Store, intent *DispatchIntent) (*DispatchIntent, error) {
+	t.Helper()
+	key, err := dispatchIntentKey(intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		return nil, err
+	}
+	data, err := store.Get(context.Background(), key)
+	if err != nil {
+		return nil, err
+	}
+	var stored DispatchIntent
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	return &stored, nil
+}
+
 func readyIndexKeys(t *testing.T, store storage.Store) []string {
 	t.Helper()
 	prefix, err := dispatchReadyPrefix()

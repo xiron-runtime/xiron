@@ -80,7 +80,7 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	// Preserve the transport-object identity separately from the installed tree digest.
 	artifactPath := filepath.Join(stage, ".artifact")
 	if artifactInfo, statErr := os.Lstat(artifactPath); statErr == nil && artifactInfo.Mode().IsRegular() {
-		pkg.ArtifactDigest, err = artifact.DigestFile(artifactPath)
+		pkg.ArtifactDigest, err = artifact.DigestFileContext(ctx, artifactPath)
 		if err != nil {
 			return nil, fmt.Errorf("digest staged executor archive: %w", err)
 		}
@@ -147,7 +147,7 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	if err := os.Remove(filepath.Join(stage, executorrt.InstallFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	digest, err := artifact.DigestTree(stage)
+	digest, err := artifact.DigestTreeExcludingContext(ctx, stage, executorrt.InstallFile)
 	if err != nil {
 		return nil, fmt.Errorf("compute digest for %s@%s: %w", pkg.Type, pkg.Version, err)
 	}
@@ -160,7 +160,7 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 			return nil, fmt.Errorf("verify installed executor %s@%s: %w", pkg.Type, pkg.Version, verifyErr)
 		}
 		if _, supported := i.Store.(IntegrityVerifier); !supported {
-			storedDigest, verifyErr := artifact.DigestTreeExcluding(existing.RootDir, executorrt.InstallFile)
+			storedDigest, verifyErr := artifact.DigestTreeExcludingContext(ctx, existing.RootDir, executorrt.InstallFile)
 			if verifyErr != nil {
 				return nil, fmt.Errorf("verify installed executor %s@%s: %w", pkg.Type, pkg.Version, verifyErr)
 			}
@@ -359,11 +359,11 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 			return nil
 		} else {
 			// Single binary: place it next to the manifest.
-			return placeBinary(dst, stage, fileNameOf(pkg))
+			return placeBinary(ctx, dst, stage, fileNameOf(pkg))
 		}
 	}
 	// Directory payload: copy its contents into the staging root.
-	return copyDirStage(dst, stage)
+	return copyDirStage(ctx, dst, stage)
 }
 
 // validateInstallRelativePath applies the shared ValidatePathSegment rule to
@@ -410,7 +410,7 @@ func (i *Installer) resolveEntrypoint(pkg *Package, stage, manifestEntrypoint st
 	return "", fmt.Errorf("%w: entrypoint %q not materialized", ErrManifestInvalid, manifestEntrypoint)
 }
 
-func placeBinary(src, stage, name string) error {
+func placeBinary(ctx context.Context, src, stage, name string) error {
 	if name == "" {
 		return fmt.Errorf("cannot place binary artifact: no file name")
 	}
@@ -418,14 +418,14 @@ func placeBinary(src, stage, name string) error {
 	if err := validateInstallRelativePath(name); err != nil {
 		return fmt.Errorf("%w: artifact name %q: %v", ErrManifestInvalid, name, err)
 	}
-	return copyRegularFile(src, filepath.Join(stage, filepath.FromSlash(name)), 0o755)
+	return artifact.CopyFileContext(ctx, src, filepath.Join(stage, filepath.FromSlash(name)), 0o755)
 }
 
-func copyDirStage(src, stage string) error {
+func copyDirStage(ctx context.Context, src, stage string) error {
 	// Keep the downloaded .artifact tree in the staging directory. It is part
 	// of the established V1 installed-tree path/content digest, so materialize
 	// its contents without moving or removing the transport copy.
-	return artifact.CopyDir(src, stage)
+	return artifact.CopyDirContext(ctx, src, stage)
 }
 
 func fileNameOf(pkg *Package) string {

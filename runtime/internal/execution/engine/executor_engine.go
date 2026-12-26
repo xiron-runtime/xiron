@@ -256,6 +256,9 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		return
 	}
 
+	if err := confirmDispatchOwnership(invocationCtx); err != nil {
+		return
+	}
 	if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
@@ -315,6 +318,9 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 				// Non-durable mode keeps the inline backoff in invocation.run.
 				return nil
 			}
+			if err := confirmDispatchOwnership(invocationCtx); err != nil {
+				return err
+			}
 			nextAttemptAt := time.Now().UTC().Add(retry.delay)
 			if err := e.waitLifecycle.BeginRetryWait(invocationCtx, execution.ID, capabilityID, nextAttemptAt); err != nil {
 				return fmt.Errorf("begin retry wait for capability %s: %w", capabilityID, err)
@@ -352,6 +358,9 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		}
 		// EnterWait uses the engine's context, not the attempt context: the
 		// wait must survive an attempt whose deadline or cancellation ended.
+		if err := confirmDispatchOwnership(invocationCtx); err != nil {
+			return
+		}
 		if err := e.waitLifecycle.EnterWait(invocationCtx, execution.ID, capabilityID, spec); err != nil {
 			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 			return
@@ -362,11 +371,30 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	if output == nil {
 		output = map[string]any{}
 	}
+	if err := confirmDispatchOwnership(invocationCtx); err != nil {
+		return
+	}
 	if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 	_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+}
+
+type dispatchLeaseConfirmationKey struct{}
+
+// confirmDispatchOwnership performs a synchronous lease renewal immediately
+// before a durable state transition. The heartbeat keeps long invocations alive;
+// this confirmation closes the gap where a transition could otherwise follow a
+// slow runtime return or wait boundary without a recent ownership check.
+func confirmDispatchOwnership(ctx context.Context) error {
+	confirm, ok := ctx.Value(dispatchLeaseConfirmationKey{}).(func(context.Context) error)
+	if !ok {
+		return nil
+	}
+	confirmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return confirm(confirmCtx)
 }
 
 // publishClaimFailure prevents a worker whose durable dispatch lease was lost
@@ -442,11 +470,25 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	stopRenewal, renewalDone := make(chan struct{}), make(chan struct{})
 	renewer, canRenew := e.committer.(contracts.DispatchLeaseRenewer)
 	fencedRenewer, canRenewFenced := e.committer.(contracts.FencedDispatchLeaseRenewer)
-	if (e.ownerRevision == 0 && canRenew) || (e.ownerRevision != 0 && canRenewFenced) {
-		interval := lease / 3
-		if interval <= 0 {
-			interval = time.Millisecond
+	interval := lease / 3
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	renew := func(renewCtx context.Context) error {
+		if e.ownerRevision != 0 {
+			return fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
 		}
+		return renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
+	}
+	claimCtx = context.WithValue(claimCtx, dispatchLeaseConfirmationKey{}, func(confirmCtx context.Context) error {
+		if err := renewDispatchLease(confirmCtx, interval, renew); err != nil {
+			cause := errors.Join(errDispatchLeaseUnconfirmed, err)
+			cancelClaim(cause)
+			return cause
+		}
+		return nil
+	})
+	if (e.ownerRevision == 0 && canRenew) || (e.ownerRevision != 0 && canRenewFenced) {
 		go func() {
 			defer close(renewalDone)
 			ticker := time.NewTicker(interval)
@@ -458,12 +500,6 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 				case <-claimCtx.Done():
 					return
 				case <-ticker.C:
-					renew := func(renewCtx context.Context) error {
-						if e.ownerRevision != 0 {
-							return fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
-						}
-						return renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
-					}
 					if err := renewDispatchLease(claimCtx, interval, renew); err != nil {
 						slog.Error("renew dispatch intent lease",
 							slog.String("execution_id", string(execution.ID)),

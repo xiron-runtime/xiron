@@ -7,9 +7,17 @@ import "golang.org/x/sys/windows"
 // replaceFile atomically replaces destination with source. WRITE_THROUGH
 // asks Windows not to return until the move has been flushed to disk.
 func replaceFile(source, destination string) error {
+	sourcePath, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	destinationPath, err := windows.UTF16PtrFromString(destination)
+	if err != nil {
+		return err
+	}
 	return windows.MoveFileEx(
-		source,
-		destination,
+		sourcePath,
+		destinationPath,
 		windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH,
 	)
 }

@@ -87,17 +87,36 @@ func SaveExecutorsFile(projectRoot string, file ExecutorsFile) error {
 func writeExecutorsFileAtomically(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".executors-*.tmp")
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err := f.Chmod(0o644); err != nil { _ = f.Close(); return err }
-	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil { _ = f.Close(); return err }
-	if err := f.Sync(); err != nil { _ = f.Close(); return err }
-	if err := f.Close(); err != nil { return err }
-	if err := os.Rename(tmp, path); err != nil { return err }
-	if runtime.GOOS == "windows" { return nil }
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := os.Open(dir)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	syncErr := d.Sync()
 	closeErr := d.Close()
 	if syncErr != nil { return syncErr }

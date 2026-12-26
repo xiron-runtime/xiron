@@ -179,6 +179,41 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 	if record.Fingerprint != fingerprint {
 		return fmt.Errorf("build record fingerprint %q does not match destination %q", record.Fingerprint, fingerprint)
 	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return err
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		return err
+	}
+	before, err := catalog.List(context.Background())
+	if err != nil {
+		return fmt.Errorf("snapshot artifact references before build publication: %w", err)
+	}
+	beforeSet := make(map[string]struct{}, len(before))
+	for _, ref := range before {
+		beforeSet[string(ref.Kind)+"\\x00"+ref.Owner+"\\x00"+ref.Digest] = struct{}{}
+	}
+	published := false
+	defer func() {
+		if published {
+			return
+		}
+		// A failed build-record write must not leave newly-created roots behind.
+		// Existing roots are never rolled back, even when this build is retried.
+		after, listErr := catalog.List(context.Background())
+		if listErr != nil {
+			return
+		}
+		for _, ref := range after {
+			key := string(ref.Kind)+"\\x00"+ref.Owner+"\\x00"+ref.Digest
+			if _, existed := beforeSet[key]; existed || ref.Kind != artifact.ReferenceBuildArtifact {
+				continue
+			}
+			_ = catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest)
+		}
+	}()
 	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {
 		return fmt.Errorf("retain build artifacts: %w", err)
 	}
@@ -215,6 +250,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 	if err := replaceFile(tmpName, path); err != nil {
 		return fmt.Errorf("publish build record: %w", err)
 	}
+	published = true
 	return nil
 }
 

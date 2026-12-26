@@ -74,6 +74,19 @@ func dispatchIntentForInstance(t *testing.T, store *ExecutionStore, instanceID s
 	return NewDispatchIntent(exec.ID, shared.NewID("cap_"), shared.NewID("att_"))
 }
 
+// dispatchIntentForInstanceID creates a ready intent whose execution ID is
+// stable, allowing tests to assert deterministic ready-index examination order.
+func dispatchIntentForInstanceID(t *testing.T, store *ExecutionStore, executionID, instanceID string) *DispatchIntent {
+	t.Helper()
+	exec := testExecution(t)
+	exec.ID = shared.ID(executionID)
+	exec.InstanceID = shared.ID(instanceID)
+	if err := store.Add(context.Background(), exec); err != nil {
+		t.Fatalf("add execution %s for instance %s: %v", executionID, instanceID, err)
+	}
+	return NewDispatchIntent(exec.ID, shared.NewID("cap_"), shared.NewID("att_"))
+}
+
 func readDispatchIntent(t *testing.T, store storage.Store, intent *DispatchIntent) (*DispatchIntent, error) {
 	t.Helper()
 	key, err := dispatchIntentKey(intent.ExecutionID, intent.CapabilityID, intent.AttemptID)

@@ -160,6 +160,19 @@ func TestRenewDispatchIntentExtendsOnlyLiveOwnerLease(t *testing.T) {
 	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) { t.Fatalf("renew released claim = %v, want lease lost", err) }
 }
 
+func TestRenewDispatchIntentRejectsExpiredLease(t *testing.T) {
+	store := openTestStore(t)
+	s := NewExecutionStore(store)
+	ctx := context.Background()
+	intent := newDispatchIntent()
+	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil { t.Fatal(err) }
+	if _, won, err := s.ClaimDispatchIntent(ctx, intent, "owner-a", time.Millisecond); err != nil || !won { t.Fatalf("claim = %v, %v; want success", won, err) }
+	time.Sleep(5 * time.Millisecond)
+	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("renew expired lease = %v, want lease lost", err)
+	}
+}
+
 func TestClaimDispatchIntentAfterLeaseExpiry(t *testing.T) {
 	store := openTestStore(t)
 	s := NewExecutionStore(store)

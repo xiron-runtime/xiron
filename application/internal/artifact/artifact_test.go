@@ -32,6 +32,22 @@ func TestDigestFileAndBytesAgree(t *testing.T) {
 	}
 }
 
+func TestVerifySHA256ContextHonorsCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "artifact.bin")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("payload"), 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := DigestFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := VerifySHA256Context(ctx, path, digest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("VerifySHA256Context error = %v, want context.Canceled", err)
+	}
+}
+
 func TestVerifySHA256(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "artifact.bin")

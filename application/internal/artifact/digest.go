@@ -77,7 +77,12 @@ func DigestBytes(data []byte) string {
 // executable mode and empty directories do not contribute. Symbolic links and
 // special files are rejected rather than followed or silently omitted.
 func DigestTree(rootPath string) (string, error) {
-	return DigestTreeExcluding(rootPath)
+	return DigestTreeContext(context.Background(), rootPath)
+}
+
+// DigestTreeContext computes a canonical tree digest while observing ctx.
+func DigestTreeContext(ctx context.Context, rootPath string) (string, error) {
+	return DigestTreeExcludingContext(ctx, rootPath)
 }
 
 // DigestTreeExcluding computes the canonical tree digest while omitting only
@@ -184,32 +189,29 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // install records. An empty expected digest is an error: verification must
 // never be silently skipped.
 func VerifySHA256(path, expected string) error {
+	return VerifySHA256Context(context.Background(), path, expected)
+}
+
+// VerifySHA256Context verifies a file digest and stops hashing when ctx is
+// cancelled. The expected digest may be bare hex or sha256:-prefixed.
+func VerifySHA256Context(ctx context.Context, path, expected string) error {
 	if strings.TrimSpace(expected) == "" {
 		return fmt.Errorf("%w: expected sha256 missing for %s", ErrChecksumMismatch, path)
 	}
-
 	want := strings.TrimPrefix(strings.TrimSpace(expected), "sha256:")
-
 	if len(want) != sha256.Size*2 {
 		return fmt.Errorf("%w: malformed expected sha256 %q", ErrChecksumMismatch, expected)
 	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open artifact for verification: %w", err)
+	if _, err := hex.DecodeString(want); err != nil {
+		return fmt.Errorf("%w: malformed expected sha256 %q", ErrChecksumMismatch, expected)
 	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	got, err := DigestFileContext(ctx, path)
+	if err != nil {
 		return fmt.Errorf("hash artifact: %w", err)
 	}
-
-	got := hex.EncodeToString(h.Sum(nil))
-
+	got = strings.TrimPrefix(got, "sha256:")
 	if !strings.EqualFold(got, want) {
 		return fmt.Errorf("%w: %s: got %s want %s", ErrChecksumMismatch, path, got, want)
 	}
-
 	return nil
 }

@@ -147,7 +147,7 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	if err := os.Remove(filepath.Join(stage, executorrt.InstallFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	digest, err := artifact.DigestTreeExcludingContext(ctx, stage, executorrt.InstallFile)
+	digest, err := artifact.DigestTreeContext(ctx, stage)
 	if err != nil {
 		return nil, fmt.Errorf("compute digest for %s@%s: %w", pkg.Type, pkg.Version, err)
 	}
@@ -334,7 +334,7 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 		if !cacheHit {
 			if _, err := os.Stat(sumsPath); err == nil {
 				if pkg.Registry == "github" {
-					if err := enforceSHA256SUMS(dst, sumsPath, pkg); err != nil {
+					if err := enforceSHA256SUMS(ctx, dst, sumsPath, pkg); err != nil {
 						return err
 					}
 				}
@@ -439,7 +439,7 @@ func fileNameOf(pkg *Package) string {
 // and verifies the archive's SHA-256 digest matches the expected checksum.
 // It returns a clear error for missing, malformed, or mismatched checksums.
 // caller must ensure sumsPath points to an existing file.
-func enforceSHA256SUMS(dst, sumsPath string, pkg *Package) error {
+func enforceSHA256SUMS(ctx context.Context, dst, sumsPath string, pkg *Package) error {
 	data, err := os.ReadFile(sumsPath)
 	if err != nil {
 		return fmt.Errorf("%w: read SHA256SUMS %s: %v", ErrChecksumMismatch, sumsPath, err)
@@ -469,7 +469,7 @@ func enforceSHA256SUMS(dst, sumsPath string, pkg *Package) error {
 	}
 
 	// Compute the actual digest of the artifact
-	actual, err := artifact.DigestFile(dst)
+	actual, err := artifact.DigestFileContext(ctx, dst)
 	if err != nil {
 		return fmt.Errorf("%w: compute digest of %s: %v", ErrChecksumMismatch, dst, err)
 	}

@@ -46,21 +46,7 @@ func DigestFileContext(ctx context.Context, path string) (string, error) {
 	return fmt.Sprintf("sha256:%s", hex.EncodeToString(h.Sum(nil))), nil
 }
 
-// contextReader prevents a long streaming copy from continuing after its
-// caller has cancelled. It deliberately exposes only Read so io.Copy cannot
-// bypass the cancellation check through an optimized WriterTo implementation.
-type contextReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.r.Read(p)
-}
-
+// copyWithContext checks cancellation between each source read.
 func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
 	if ctx == nil {
 		ctx = context.Background()

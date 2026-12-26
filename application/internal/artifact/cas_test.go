@@ -1,8 +1,8 @@
 package artifact
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"

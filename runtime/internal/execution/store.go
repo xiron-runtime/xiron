@@ -1338,6 +1338,12 @@ func (s *ExecutionStore) CompleteDispatchIntentFenced(ctx context.Context, execu
 		if intent.Owner != owner {
 			return nil
 		}
+		// Completion is valid only while this exact claim still owns a live
+		// lease. An expired worker must not erase the ready index before a
+		// replacement worker has had a chance to reclaim the intent.
+		if intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
+			return nil
+		}
 		if err := tx.Delete(ctx, key); err != nil {
 			return err
 		}

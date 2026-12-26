@@ -221,8 +221,8 @@ func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
 	}
 	type retainedBuild struct {
 		fingerprint string
-		builtAt time.Time
-		path string
+		builtAt     time.Time
+		path        string
 	}
 	builds := make([]retainedBuild, 0, len(entries))
 	for _, entry := range entries {

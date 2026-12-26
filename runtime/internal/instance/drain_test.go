@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	"github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -467,5 +468,54 @@ func TestSweepLeavesDetachedExecutionsForRestore(t *testing.T) {
 	}
 	if recovered.Error() == "" {
 		t.Fatal("restored detached task error is empty, want the reason no runtime could resume it")
+	}
+}
+
+
+// transientSaveRepository injects a single transient write failure into the
+// execution repository while preserving the real backend for all other calls.
+type transientSaveRepository struct {
+	contracts.ExecutionRepository
+	attempts int
+}
+
+func (r *transientSaveRepository) Save(ctx context.Context, exec *execution.Execution) error {
+	r.attempts++
+	if r.attempts == 1 {
+		return errors.New("temporary storage outage")
+	}
+	return r.ExecutionRepository.Save(ctx, exec)
+}
+
+func TestShutdownSweepRetriesTransientExecutionWrite(t *testing.T) {
+	store := newTestStore(t)
+	assembly := blockingAssembly()
+	i, err := New(context.Background(), "inst_sweep_retry", protocol.InstanceKey{
+		AssemblyID: "sys_blocking", Version: "1.0.0",
+	}, &assembly, 2, store)
+	if err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+	exec, err := execution.NewExecution(i.Blueprint, shared.NewID("request_"), shared.ID(i.ID), i.Key.AssemblyID, i.Key.Version, i.Key.Hash, i.Key.Env)
+	if err != nil {
+		t.Fatalf("new execution: %v", err)
+	}
+	if err := execution.NewExecutionStore(store).Add(context.Background(), exec); err != nil {
+		t.Fatalf("add execution: %v", err)
+	}
+
+	repository := &transientSaveRepository{ExecutionRepository: execution.NewExecutionStore(store)}
+	if err := sweepUnresumableExecutions(context.Background(), repository, shared.ID(i.ID), errors.New("instance stopped")); err != nil {
+		t.Fatalf("sweep after transient write failure: %v", err)
+	}
+	if repository.attempts != 2 {
+		t.Fatalf("save attempts = %d, want 2 (one transient failure then success)", repository.attempts)
+	}
+	reloaded, err := execution.NewExecutionStore(store).Get(context.Background(), exec.ID)
+	if err != nil {
+		t.Fatalf("reload swept execution: %v", err)
+	}
+	if got := reloaded.Status(); got != execution.StatusFailed {
+		t.Fatalf("persisted status = %s, want %s", got, execution.StatusFailed)
 	}
 }

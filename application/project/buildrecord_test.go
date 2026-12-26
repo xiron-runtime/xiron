@@ -310,7 +310,6 @@ func TestBuildRecordRetainsManifestInCAS(t *testing.T) {
 	}
 }
 
-
 func TestPruneBuildRecordsPreservesCurrentAndRemovesOnlyObsoleteRoots(t *testing.T) {
 	root := t.TempDir()
 	builtAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -319,8 +318,8 @@ func TestPruneBuildRecordsPreservesCurrentAndRemovesOnlyObsoleteRoots(t *testing
 		writeFile(t, filepath.Join(root, manifest), `{"fingerprint":"`+fingerprint+`"}`)
 		record := BuildRecord{
 			Fingerprint: fingerprint,
-			BuiltAt: builtAt.Add(time.Duration(i) * time.Hour),
-			Assemblies: []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
+			BuiltAt:     builtAt.Add(time.Duration(i) * time.Hour),
+			Assemblies:  []AssemblyBuild{{Name: "demo", ManifestPath: filepath.ToSlash(manifest)}},
 		}
 		if err := SaveBuildRecord(root, fingerprint, record); err != nil {
 			t.Fatal(err)

@@ -378,6 +378,10 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	}
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
+	// Every claim gets a distinct token. The runtime owner remains the fencing
+	// identity, while the claim token prevents a late completion from an older
+	// worker deleting a newer claim created by the same engine.
+	claimOwner := e.owner + "/" + string(core.NewID("claim_"))
 	lease := e.dispatchLease
 	if policy.timeout > 0 {
 		lease += policy.timeout
@@ -389,12 +393,12 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		if !ok {
 			return nil, nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing")
 		}
-		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, e.owner, lease, e.owner, e.ownerRevision)
+		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, claimOwner, lease, e.owner, e.ownerRevision)
 	} else {
 		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil {
 			return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
 		}
-		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, e.owner, lease)
+		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, claimOwner, lease)
 	}
 	if claimErr != nil {
 		return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
@@ -426,9 +430,9 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 					renewCtx, cancel := context.WithTimeout(context.WithoutCancel(claimCtx), min(interval, 5*time.Second))
 					var err error
 					if e.ownerRevision != 0 {
-						err = fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, e.owner, lease, e.owner, e.ownerRevision)
+						err = fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
 					} else {
-						err = renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, e.owner, lease)
+						err = renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
 					}
 					cancel()
 					if err != nil {
@@ -456,9 +460,9 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		var completeErr error
 		if e.ownerRevision != 0 {
 			fenced := e.committer.(contracts.FencedDispatchCommitter)
-			completeErr = fenced.CompleteDispatchIntentFenced(completeCtx, execution.ID, capabilityID, attemptID, e.owner, e.owner, e.ownerRevision)
+			completeErr = fenced.CompleteDispatchIntentFenced(completeCtx, execution.ID, capabilityID, attemptID, claimOwner, e.owner, e.ownerRevision)
 		} else {
-			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, e.owner)
+			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, claimOwner)
 		}
 		if completeErr != nil {
 			slog.Error("complete dispatch intent",

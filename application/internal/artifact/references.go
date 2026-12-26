@@ -1,53 +1,144 @@
 package artifact
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
-	"strings"
-	"time"
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+ "runtime"
+ "sort"
+ "strings"
+ "time"
 
-	"github.com/xiron-runtime/xiron/shared/runtimepin"
+ "github.com/xiron-runtime/xiron/shared/runtimepin"
 )
 
-// ReferenceKind identifies a durable root that keeps a content object reachable.
+// ReferenceKind identifies a durable root keeping a content object reachable.
 type ReferenceKind string
 
 const (
-	ReferenceGlobalInstall ReferenceKind = "global-install"
-	ReferenceProjectLock   ReferenceKind = "project-lock"
-	ReferenceBuildArtifact ReferenceKind = "build-artifact"
-	ReferenceExecution     ReferenceKind = "execution"
-	ReferenceWorker        ReferenceKind = "worker"
+ ReferenceGlobalInstall ReferenceKind = "global-install"
+ ReferenceProjectLock ReferenceKind = "project-lock"
+ ReferenceBuildArtifact ReferenceKind = "build-artifact"
+ ReferenceExecution ReferenceKind = "execution"
+ ReferenceWorker ReferenceKind = "worker"
 )
 
-// ObjectReference is a durable reachability edge from an owner to a CAS object.
-// Owner must be a stable identifier (for example a normalized project path).
+var ErrReferenceConflict = errors.New("artifact reference conflict")
+
 type ObjectReference struct {
-	Kind      ReferenceKind `json:"kind"`
-	Owner     string        `json:"owner"`
-	Digest    string        `json:"digest"`
-	CreatedAt time.Time     `json:"created_at"`
+ Kind ReferenceKind `json:"kind"`
+ Owner string `json:"owner"`
+ Digest string `json:"digest"`
+ CreatedAt time.Time `json:"created_at"`
 }
 
-// ReferenceCatalog persists reachability metadata separately from immutable blobs.
-// It intentionally has no deletion/GC operation: callers must first establish
-// process containment and generation-pin guarantees on every supported platform.
-type ReferenceCatalog struct {
-	root string
+type ReferencedObjectInfo struct {
+ Object ObjectInfo `json:"object"`
+ References []ObjectReference `json:"references,omitempty"`
 }
+
+// ReferenceCatalog stores reachability metadata separately from immutable blobs.
+// Destructive GC is deliberately not exposed until process containment is proven
+// on every supported platform.
+type ReferenceCatalog struct { root string }
 
 func NewReferenceCatalog(root string) (*ReferenceCatalog, error) {
-	if strings.TrimSpace(root) == "" {
-		return nil, fmt.Errorf("reference catalog root is required")
-	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Err¶»§q«^
+ if strings.TrimSpace(root)=="" { return nil, fmt.Errorf("reference catalog root is required") }
+ abs,err:=filepath.Abs(root); if err!=nil{return nil,err}
+ return &ReferenceCatalog{root:filepath.Clean(abs)},nil
+}
+
+func (c *ReferenceCatalog) normalize(kind ReferenceKind, owner,digest string)(ObjectReference,string,error){
+ switch kind {case ReferenceGlobalInstall,ReferenceProjectLock,ReferenceBuildArtifact,ReferenceExecution,ReferenceWorker: default:return ObjectReference{},"",fmt.Errorf("%w: unsupported reference kind %q",ErrManifestInvalid,kind)}
+ owner=strings.TrimSpace(owner); if owner==""||strings.ContainsRune(owner,0){return ObjectReference{},"",fmt.Errorf("%w: reference owner is required",ErrManifestInvalid)}
+ d,err:=canonicalFileDigest(digest);if err!=nil{return ObjectReference{},"",err}
+ ref:=ObjectReference{Kind:kind,Owner:owner,Digest:"sha256:"+d}
+ sum:=sha256.Sum256([]byte(string(kind)+"\x00"+owner+"\x00"+ref.Digest))
+ return ref,hex.EncodeToString(sum[:]),nil
+}
+
+func (c *ReferenceCatalog) lock(ctx context.Context)(func(),error){
+ if ctx==nil{ctx=context.Background()}
+ if err:=os.MkdirAll(c.root,0700);err!=nil{return nil,err}
+ info,err:=os.Lstat(c.root);if err!=nil{return nil,err}
+ if info.Mode()&os.ModeSymlink!=0||!info.IsDir(){return nil,fmt.Errorf("%w: reference root is not a real directory",ErrManifestInvalid)}
+ l,err:=runtimepin.Acquire(ctx,filepath.Join(c.root,".catalog.lock"),runtimepin.Exclusive);if err!=nil{return nil,err}
+ return func(){_ = l.Close()},nil
+}
+
+func (c *ReferenceCatalog) Register(ctx context.Context,kind ReferenceKind,owner,digest string)error{
+ ref,key,err:=c.normalize(kind,owner,digest);if err!=nil{return err}
+ unlock,err:=c.lock(ctx);if err!=nil{return err};defer unlock()
+ path:=filepath.Join(c.root,key+".json")
+ if existing,err:=readObjectReference(path);err==nil{
+  if existing.Kind==ref.Kind&&existing.Owner==ref.Owner&&existing.Digest==ref.Digest{return nil}
+  return ErrReferenceConflict
+ }else if !errors.Is(err,os.ErrNotExist){return err}
+ ref.CreatedAt=time.Now().UTC()
+ data,err:=json.Marshal(ref);if err!=nil{return err}
+ f,err:=os.CreateTemp(c.root,".reference-stage-*");if err!=nil{return err}
+ tmp:=f.Name();defer os.Remove(tmp)
+ if _,err=f.Write(append(data,'\n'));err!=nil{_ = f.Close();return err}
+ if err=f.Sync();err!=nil{_ = f.Close();return err}
+ if err=f.Close();err!=nil{return err}
+ if err=os.Rename(tmp,path);err!=nil{return err}
+ return syncReferenceDirectory(c.root)
+}
+
+func (c *ReferenceCatalog) Remove(ctx context.Context,kind ReferenceKind,owner,digest string)error{
+ want,key,err:=c.normalize(kind,owner,digest);if err!=nil{return err}
+ unlock,err:=c.lock(ctx);if err!=nil{return err};defer unlock()
+ path:=filepath.Join(c.root,key+".json")
+ got,err:=readObjectReference(path);if errors.Is(err,os.ErrNotExist){return nil};if err!=nil{return err}
+ if got.Kind!=want.Kind||got.Owner!=want.Owner||got.Digest!=want.Digest{return ErrReferenceConflict}
+ if err=os.Remove(path);err!=nil&&!errors.Is(err,os.ErrNotExist){return err}
+ return syncReferenceDirectory(c.root)
+}
+
+func (c *ReferenceCatalog) List(ctx context.Context)([]ObjectReference,error){
+ unlock,err:=c.lock(ctx);if err!=nil{return nil,err};defer unlock()
+ entries,err:=os.ReadDir(c.root);if err!=nil{return nil,err}
+ refs:=make([]ObjectReference,0,len(entries))
+ for _,e:=range entries{
+  if err:=ctx.Err();err!=nil{return nil,err}
+  if e.IsDir()||!strings.HasSuffix(e.Name(),".json"){continue}
+  ref,err:=readObjectReference(filepath.Join(c.root,e.Name()));if err!=nil{return nil,err}
+  _,key,err:=c.normalize(ref.Kind,ref.Owner,ref.Digest);if err!=nil{return nil,err}
+  if e.Name()!=key+".json"{return nil,ErrReferenceConflict}
+  refs=append(refs,ref)
+ }
+ sort.Slice(refs,func(i,j int)bool{if refs[i].Digest!=refs[j].Digest{return refs[i].Digest<refs[j].Digest};if refs[i].Kind!=refs[j].Kind{return refs[i].Kind<refs[j].Kind};return refs[i].Owner<refs[j].Owner})
+ return refs,nil
+}
+
+func readObjectReference(path string)(ObjectReference,error){
+ var ref ObjectReference
+ info,err:=os.Lstat(path);if err!=nil{return ref,err}
+ if info.Mode()&os.ModeSymlink!=0||!info.Mode().IsRegular(){return ref,fmt.Errorf("%w: reference is not a regular file",ErrManifestInvalid)}
+ data,err:=os.ReadFile(path);if err!=nil{return ref,err}
+ if err=json.Unmarshal(data,&ref);err!=nil{return ref,fmt.Errorf("%w: invalid reference metadata: %v",ErrManifestInvalid,err)}
+ return ref,nil
+}
+
+func syncReferenceDirectory(path string)error{
+ if runtime.GOOS=="windows"{return nil}
+ d,err:=os.Open(path);if err!=nil{return err};defer d.Close()
+ if err=d.Sync();err!=nil&&!errors.Is(err,os.ErrInvalid){return err}
+ return nil
+}
+
+// InventoryWithReferences combines verified CAS objects with durable references.
+// It fails closed on malformed catalog metadata and never mutates either store.
+func (s *FileCAS) InventoryWithReferences(ctx context.Context,c *ReferenceCatalog)([]ReferencedObjectInfo,error){
+ if c==nil{return nil,fmt.Errorf("%w: reference catalog is required",ErrManifestInvalid)}
+ objects,err:=s.Inventory(ctx);if err!=nil{return nil,err}
+ refs,err:=c.List(ctx);if err!=nil{return nil,fmt.Errorf("load artifact references: %w",err)}
+ byDigest:=make(map[string][]ObjectReference,len(refs));for _,r:=range refs{byDigest[r.Digest]=append(byDigest[r.Digest],r)}
+ out:=make([]ReferencedObjectInfo,0,len(objects));for _,o:=range objects{out=append(out,ReferencedObjectInfo{Object:o,References:byDigest[o.Digest]})}
+ return out,nil
+}

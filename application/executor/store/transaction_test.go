@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 )
 
@@ -294,5 +295,86 @@ func TestGenerationLeasePinsResolvedDigestAcrossReplacementAndRemoval(t *testing
 	}
 	if _, err := os.Stat(first.RootDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("generation still exists after successful Remove: stat error = %v", err)
+	}
+}
+
+
+func TestExecutorGenerationLifecycleMaintainsArchiveReferences(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	archiveSource := filepath.Join(t.TempDir(), "executor.tar.gz")
+	if err := os.WriteFile(archiveSource, []byte("immutable executor archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archiveCAS, err := artifact.NewFileCAS(filepath.Join(s.Root(), ".objects", "archives"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := archiveCAS.EnsureFile(ctx, archiveSource, ""); err != nil {
+		t.Fatal(err)
+	}
+	archiveDigest, err := artifact.DigestFile(archiveSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	setArchiveDigest := func(stage string) {
+		t.Helper()
+		path := filepath.Join(stage, executorrt.InstallFile)
+		record, err := executor.ReadInstallRecord(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.ArtifactDigest = archiveDigest
+		if err := executor.WriteInstallRecord(path, *record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	firstStage := stageTransactionCandidate(t, s, transactionDigestA)
+	setArchiveDigest(firstStage)
+	if _, err := s.Commit(ctx, firstStage, transactionType, transactionVersion, transactionDigestA); err != nil {
+		t.Fatalf("commit first generation: %v", err)
+	}
+
+	secondStage := stageTransactionCandidate(t, s, transactionDigestB)
+	setArchiveDigest(secondStage)
+	if _, err := s.Replace(ctx, secondStage, transactionType, transactionVersion, transactionDigestB); err != nil {
+		t.Fatalf("replace generation: %v", err)
+	}
+
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(s.Root(), ".objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := catalog.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 {
+		t.Fatalf("archive roots after replacement = %d, want 2 retained generations", len(refs))
+	}
+	for _, ref := range refs {
+		if ref.Digest != archiveDigest || ref.Kind != artifact.ReferenceGlobalInstall {
+			t.Fatalf("unexpected archive root: %#v", ref)
+		}
+	}
+
+	if err := s.Remove(ctx, transactionType, transactionVersion); err != nil {
+		t.Fatalf("remove executor generations: %v", err)
+	}
+	refs, err = catalog.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("archive roots after removal = %d, want 0: %#v", len(refs), refs)
+	}
+	inventory, err := archiveCAS.InventoryWithReferences(ctx, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory.VerifiedUnreferencedObjects) != 1 {
+		t.Fatalf("verified unreferenced archives = %d, want 1 after uninstall", len(inventory.VerifiedUnreferencedObjects))
 	}
 }

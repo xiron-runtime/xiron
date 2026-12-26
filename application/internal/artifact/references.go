@@ -46,9 +46,17 @@ type ReferencedObjectInfo struct {
 // are retained explicitly so callers can diagnose missing CAS objects without
 // confusing them with unreferenced objects or silently losing their owners.
 type ReferenceInventory struct {
-	Objects             []ReferencedObjectInfo `json:"objects"`
-	UnreferencedObjects []ObjectInfo           `json:"unreferenced_objects,omitempty"`
-	DanglingReferences  []ObjectReference      `json:"dangling_references,omitempty"`
+	Objects []ReferencedObjectInfo `json:"objects"`
+	// UnreferencedObjects includes every object without a catalog root,
+	// including corrupt and unsafe entries. It is diagnostic data, not a
+	// deletion list.
+	UnreferencedObjects []ObjectInfo `json:"unreferenced_objects,omitempty"`
+	// VerifiedUnreferencedObjects is the strict subset whose content digest
+	// matches its canonical CAS name. It is suitable for a future collector's
+	// candidate evaluation, but is not by itself proof that no process is
+	// using an object; platform-specific consumer pinning is still required.
+	VerifiedUnreferencedObjects []ObjectInfo `json:"verified_unreferenced_objects,omitempty"`
+	DanglingReferences          []ObjectReference `json:"dangling_references,omitempty"`
 }
 
 // ReferenceCatalog stores reachability metadata separately from immutable blobs.
@@ -288,6 +296,9 @@ func (s *FileCAS) InventoryWithReferences(ctx context.Context, c *ReferenceCatal
 		inventory.Objects = append(inventory.Objects, ReferencedObjectInfo{Object: o, References: matched})
 		if len(matched) == 0 {
 			inventory.UnreferencedObjects = append(inventory.UnreferencedObjects, o)
+			if o.State == ObjectVerified {
+				inventory.VerifiedUnreferencedObjects = append(inventory.VerifiedUnreferencedObjects, o)
+			}
 		}
 		delete(byDigest, o.Digest)
 	}

@@ -129,19 +129,18 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 		// The instance context is already cancelled, so persistence cannot be
 		// bounded by it. Callers pass a bounded background context for shutdown
 		// sweeps; restore passes the live startup context.
-		var saveErr error
-		if revision != 0 {
-			fenced, ok := store.(interface {
-				SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
-			})
-			if !ok {
-				saveErr = fmt.Errorf("execution repository does not support fenced transitions")
-			} else {
-				saveErr = fenced.SaveTransition(ctx, exec, nil, ownerID, revision)
+		saveErr := retryPersistence(ctx, func() error {
+			if revision != 0 {
+				fenced, ok := store.(interface {
+					SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
+				})
+				if !ok {
+					return fmt.Errorf("execution repository does not support fenced transitions")
+				}
+				return fenced.SaveTransition(ctx, exec, nil, ownerID, revision)
 			}
-		} else {
-			saveErr = store.Save(ctx, exec)
-		}
+			return store.Save(ctx, exec)
+		})
 		if saveErr != nil {
 			failures = append(failures, fmt.Errorf("persist failed execution %s: %w", exec.ID, saveErr))
 		}

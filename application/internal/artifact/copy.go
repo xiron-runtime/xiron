@@ -3,7 +3,6 @@ package artifact
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 )

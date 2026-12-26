@@ -645,3 +645,50 @@ func TestPruneBuildRecordsRequiresPositiveRetention(t *testing.T) {
 		t.Fatal("expected zero retention to be rejected")
 	}
 }
+
+func TestSaveBuildRecordRollsBackNewArtifactRootsWhenPublicationFails(t *testing.T) {
+	root := t.TempDir()
+	fingerprint := "blocked-publication"
+	manifest := filepath.Join(".xiron", "assemblies", "demo", "manifest.json")
+	writeFile(t, filepath.Join(root, manifest), `{"assembly":"demo"}`)
+	buildsDir := filepath.Join(root, xironDirectory, buildsDirectory)
+	if err := os.MkdirAll(buildsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Force the record-directory creation to fail after the manifest has
+	// already been copied into CAS and its durable reference registered.
+	if err := os.WriteFile(filepath.Join(buildsDir, fingerprint), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := BuildRecord{
+		Fingerprint: fingerprint,
+		Assemblies: []AssemblyBuild{{
+			Name: "demo", ManifestPath: filepath.ToSlash(manifest),
+		}},
+	}
+	if err := SaveBuildRecord(root, fingerprint, record); err == nil {
+		t.Fatal("expected build publication to fail")
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("failed publication leaked artifact roots: %+v", refs)
+	}
+	cas, err := artifact.NewFileCAS(filepath.Join(root, xironDirectory, "objects", "builds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := cas.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory) != 1 {
+		t.Fatalf("expected immutable CAS object to remain for safe later reuse, got %d", len(inventory))
+	}
+}

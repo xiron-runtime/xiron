@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -172,7 +173,7 @@ func SaveBuildRecordAndSetCurrent(projectRoot, fingerprint string, record BuildR
 	return nil
 }
 
-func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) error {
+func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) (resultErr error) {
 	if err := validateBuildFingerprint(fingerprint); err != nil {
 		return err
 	}
@@ -207,6 +208,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 		// Existing roots are never rolled back, even when this build is retried.
 		after, listErr := catalog.List(context.Background())
 		if listErr != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("reconcile artifact references after failed build publication: %w", listErr))
 			return
 		}
 		for _, ref := range after {
@@ -214,7 +216,9 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 			if _, existed := beforeSet[key]; existed || ref.Kind != artifact.ReferenceBuildArtifact {
 				continue
 			}
-			_ = catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest)
+			if removeErr := catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest); removeErr != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("roll back artifact reference %q: %w", ref.Owner, removeErr))
+			}
 		}
 	}()
 	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {

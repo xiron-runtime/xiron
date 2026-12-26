@@ -144,7 +144,60 @@ func (r *lateSuccessRuntime) Execute(context.Context, contracts.ExecutionContext
 	return contracts.CapabilityOutcome{Result: map[string]any{"late": true}}, nil
 }
 
-func claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
+
+func TestDispatchOwnershipConfirmationWaitsForTransitionGuard(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("guard"), core.NewID("corr_"), "inst_guard", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	guardEntered := make(chan struct{})
+	releaseGuard := make(chan struct{})
+	confirmation := make(chan struct{}, 1)
+	firstDone := make(chan error, 1)
+	secondDone := make(chan error, 1)
+
+	go func() {
+		firstDone <- execution.RunTransition(func() error {
+			close(guardEntered)
+			<-releaseGuard
+			return nil
+		})
+	}()
+	select {
+	case <-guardEntered:
+	case <-time.After(time.Second):
+		t.Fatal("first transition did not acquire guard")
+	}
+
+	ctx := context.WithValue(context.Background(), dispatchLeaseConfirmationKey{}, func(context.Context) error {
+		confirmation <- struct{}{}
+		return nil
+	})
+	go func() {
+		secondDone <- execution.RunTransition(func() error {
+			return confirmDispatchOwnership(ctx)
+		})
+	}()
+
+	select {
+	case <-confirmation:
+		t.Fatal("ownership was confirmed before the transition guard was acquired")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseGuard)
+	select {
+	case <-confirmation:
+	case <-time.After(time.Second):
+		t.Fatal("ownership was not confirmed after acquiring the transition guard")
+	}
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first transition: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second transition: %v", err)
+	}
+}
+\nfunc claimBlueprint(capabilityID core.ID) *types.ExecutionBlueprint {
 	return &types.ExecutionBlueprint{
 		Metadata: core.Metadata{ID: "bp", Name: "claim", Version: "1.0.0"},
 		Nodes: map[core.ID]types.ExecutionNode{capabilityID: {

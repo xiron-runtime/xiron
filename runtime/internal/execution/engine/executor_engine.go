@@ -256,10 +256,13 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		return
 	}
 
-	if err := confirmDispatchOwnership(invocationCtx); err != nil {
-		return
-	}
 	if err := execution.RunTransition(func() error {
+		// Confirm only after acquiring the execution transition guard. A worker
+		// may wait behind another state transition long enough to lose its
+		// dispatch lease; confirming before the guard would authorize stale work.
+		if err := confirmDispatchOwnership(invocationCtx); err != nil {
+			return err
+		}
 		return execution.MarkCapabilityRunning(capabilityID)
 	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
@@ -373,10 +376,12 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	if output == nil {
 		output = map[string]any{}
 	}
-	if err := confirmDispatchOwnership(invocationCtx); err != nil {
-		return
-	}
 	if err := execution.RunTransition(func() error {
+		// As with the running transition, ownership must be checked after
+		// acquiring the guard so a queued completion cannot use an old renewal.
+		if err := confirmDispatchOwnership(invocationCtx); err != nil {
+			return err
+		}
 		return execution.MarkCapabilityCompleted(capabilityID, output)
 	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)

@@ -204,8 +204,8 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 			Protocol:   m.Runtime.Protocol,
 			MaxWorkers: m.Runtime.MaxWorkers,
 		},
-		Capabilities:   m.Capabilities,
-		Features:       m.Features,
+		Capabilities: m.Capabilities,
+		Features:     m.Features,
 	})
 	if err := WriteInstallRecord(filepath.Join(manifestDir, InstallFile), rec); err != nil {
 		return nil, err

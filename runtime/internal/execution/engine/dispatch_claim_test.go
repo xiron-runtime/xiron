@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
-	"sync"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,7 +162,7 @@ func TestClaimDispatchRejectsCommittersWithoutLeaseRenewal(t *testing.T) {
 	committer.allow(execution.ID, "cap", attemptID)
 	engineInstance := &ExecutorEngine{
 		committer: nonRenewingCommitter{TransitionCommitter: committer},
-		owner: "engine_test",
+		owner:     "engine_test",
 	}
 	_, _, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap", invocation{})
 	if err == nil || !strings.Contains(err.Error(), "does not support lease renewal") {

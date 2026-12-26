@@ -389,7 +389,6 @@ func TestPruneBuildRecordsFailsClosedOnCorruptBuild(t *testing.T) {
 	}
 }
 
-
 func TestBuildRecordRejectsManifestSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

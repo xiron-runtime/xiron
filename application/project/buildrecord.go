@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 	"github.com/xiron-runtime/xiron/shared/types/protocol"
 	providertypes "github.com/xiron-runtime/xiron/shared/types/provider"
-	"github.com/xiron-runtime/xiron/application/internal/artifact"
 )
 
 const (

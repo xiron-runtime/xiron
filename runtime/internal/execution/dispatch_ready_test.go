@@ -100,7 +100,7 @@ func TestClaimReadyDispatchIntentsUsesOnlyReadyIndex(t *testing.T) {
 
 	// A historical intent record with no ready-index entry must stay invisible
 	// to discovery even though it lives under the old intent prefix.
-	stale := newDispatchIntent()
+	stale := NewDispatchIntent("stale-execution", "stale-capability", "stale-attempt")
 	staleKey, err := dispatchIntentKey(stale.ExecutionID, stale.CapabilityID, stale.AttemptID)
 	if err != nil {
 		t.Fatalf("stale intent key: %v", err)

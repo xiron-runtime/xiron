@@ -113,10 +113,12 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 		if skip != nil && skip(exec) {
 			continue
 		}
-		if !exec.IsTerminal() && !exec.MarkFailed(reason) {
-			// Another transition won the race, which is a valid outcome: the
-			// execution reached a terminal state of its own accord.
-			continue
+		if !exec.IsTerminal() {
+			// A concurrent completion may win between IsTerminal and MarkFailed.
+			// In that case the terminal state is still ours to persist: skipping
+			// here would leave the durable snapshot stale after the event writer
+			// has stopped. MarkFailed is idempotently rejected for terminal values.
+			exec.MarkFailed(reason)
 		}
 		// Persist every execution we own, including ones already terminal in
 		// memory. The event-driven snapshot writer serves the instance context;

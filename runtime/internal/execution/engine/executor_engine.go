@@ -366,7 +366,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
-	_ = e.bus.Publish(ctx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+	_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
 }
 
 // publishClaimFailure prevents a worker whose durable dispatch lease was lost

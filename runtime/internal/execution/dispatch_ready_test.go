@@ -488,9 +488,9 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	store := openTestStore(t)
 	s := NewExecutionStore(store)
 
-	orphan := newDispatchIntent() // ready intent with no execution record
+	orphan := NewDispatchIntent(shared.NewID("exec_"), shared.NewID("cap_"), shared.NewID("att_")) // ready intent with no execution record
 	noInstance := dispatchIntentForInstanceID(t, s, "exec_no_instance", "")
-	stale := newDispatchIntent() // ready key with no intent record
+	stale := NewDispatchIntent(shared.NewID("exec_"), shared.NewID("cap_"), shared.NewID("att_")) // ready key with no intent record
 	for _, intent := range []*DispatchIntent{orphan, noInstance} {
 		if err := s.EnqueueDispatchIntent(ctx, intent); err != nil {
 			t.Fatalf("enqueue dispatch intent: %v", err)

@@ -167,7 +167,7 @@ func TestEngineAttemptIdentityCapturedUnderConcurrentRotation(t *testing.T) {
 	}
 
 	for i := 0; i < 100; i++ {
-		release, claimed, err := engineInstance.claimDispatch(ctx, execution, capabilityID, invocation{})
+		_, release, claimed, err := engineInstance.claimDispatch(ctx, execution, capabilityID, invocation{})
 		if err != nil || !claimed {
 			t.Fatalf("claimDispatch #%d = (claimed %v, err %v), want a claim", i, claimed, err)
 		}

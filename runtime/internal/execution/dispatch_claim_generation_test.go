@@ -2,8 +2,11 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 
 // TestExpiredClaimCannotCompleteReplacementBySameEngine protects the claim
@@ -27,7 +30,7 @@ func TestExpiredClaimCannotCompleteReplacementBySameEngine(t *testing.T) {
 	}
 	expiryDeadline := time.Now().Add(time.Second)
 	for {
-		current, err := readDispatchIntent(t, raw, intent)
+		current, err := readClaimGenerationIntent(t, raw, intent)
 		if err != nil {
 			t.Fatalf("read expiring claim: %v", err)
 		}
@@ -46,7 +49,7 @@ func TestExpiredClaimCannotCompleteReplacementBySameEngine(t *testing.T) {
 	if err := store.CompleteDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, oldClaim); err != nil {
 		t.Fatalf("complete stale claim: %v", err)
 	}
-	current, err := readDispatchIntent(t, raw, intent)
+	current, err := readClaimGenerationIntent(t, raw, intent)
 	if err != nil {
 		t.Fatalf("read replacement claim: %v", err)
 	}
@@ -72,7 +75,7 @@ func TestExpiredClaimCannotCompleteUnclaimedIntent(t *testing.T) {
 	}
 	expiryDeadline := time.Now().Add(time.Second)
 	for {
-		current, err := readDispatchIntent(t, raw, intent)
+		current, err := readClaimGenerationIntent(t, raw, intent)
 		if err != nil {
 			t.Fatalf("read expiring claim: %v", err)
 		}
@@ -87,7 +90,7 @@ func TestExpiredClaimCannotCompleteUnclaimedIntent(t *testing.T) {
 	if err := store.CompleteDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner); err != nil {
 		t.Fatalf("complete expired claim: %v", err)
 	}
-	current, err := readDispatchIntent(t, raw, intent)
+	current, err := readClaimGenerationIntent(t, raw, intent)
 	if err != nil {
 		t.Fatalf("expired completion deleted reclaimable intent: %v", err)
 	}
@@ -97,4 +100,21 @@ func TestExpiredClaimCannotCompleteUnclaimedIntent(t *testing.T) {
 	if _, won, err := store.ClaimDispatchIntent(ctx, intent, "engine/replacement", time.Minute); err != nil || !won {
 		t.Fatalf("replacement claim = won %v, err %v; want reclaim after expiry", won, err)
 	}
+}
+
+func readClaimGenerationIntent(t *testing.T, store storage.Store, intent *DispatchIntent) (*DispatchIntent, error) {
+	t.Helper()
+	key, err := dispatchIntentKey(intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		return nil, err
+	}
+	data, err := store.Get(context.Background(), key)
+	if err != nil {
+		return nil, err
+	}
+	var stored DispatchIntent
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, err
+	}
+	return &stored, nil
 }

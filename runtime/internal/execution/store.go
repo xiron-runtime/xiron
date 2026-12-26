@@ -1342,7 +1342,7 @@ func (s *ExecutionStore) CompleteDispatchIntentFenced(ctx context.Context, execu
 		// lease. An expired worker must not erase the ready index before a
 		// replacement worker has had a chance to reclaim the intent.
 		if intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
-			return nil
+			return ErrDispatchIntentLeaseLost
 		}
 		if err := tx.Delete(ctx, key); err != nil {
 			return err

@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -87,8 +88,8 @@ func TestExpiredClaimCannotCompleteUnclaimedIntent(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := store.CompleteDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner); err != nil {
-		t.Fatalf("complete expired claim: %v", err)
+	if err := store.CompleteDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner); !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("complete expired claim error = %v, want ErrDispatchIntentLeaseLost", err)
 	}
 	current, err := readClaimGenerationIntent(t, raw, intent)
 	if err != nil {

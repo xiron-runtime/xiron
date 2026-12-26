@@ -135,6 +135,25 @@ func TestInventoryWithReferences(t *testing.T) {
 	if len(items.Objects) != 1 || len(items.Objects[0].References) != 2 {
 		t.Fatalf("unexpected inventory: %#v", items)
 	}
+	orphanSource := filepath.Join(root, "orphan")
+	if err = os.WriteFile(orphanSource, []byte("unreferenced payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	orphanObject, _, err := cas.EnsureFile(ctx, orphanSource, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanDigest, err := DigestFile(orphanObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err = cas.InventoryWithReferences(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items.UnreferencedObjects) != 1 || items.UnreferencedObjects[0].Digest != orphanDigest {
+		t.Fatalf("unreferenced object not identified: %#v", items.UnreferencedObjects)
+	}
 	missing := "sha256:" + stringsOf('d', 64)
 	if err = c.Register(ctx, ReferenceExecution, "execution/42", missing); err != nil {
 		t.Fatal(err)

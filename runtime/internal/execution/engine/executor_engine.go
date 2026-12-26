@@ -28,10 +28,9 @@ const DefaultDetachedDrainTimeout = 30 * time.Second
 // DefaultDispatchLease is how long an engine's claim on a dispatch intent lasts
 // before another worker may take the work over. It is added to the capability's
 // own timeout so a claim outlives the invocation it guards; a capability with no
-// declared timeout relies on the base lease alone. Claims are not renewed, so a
-// capability that runs longer than its lease can be dispatched a second time;
-// that is the documented cost of not renewing, and at-least-once dispatch
-// tolerates it.
+// declared timeout relies on the base lease alone. The engine renews the claim
+// while the invocation is active and cancels the invocation if ownership cannot
+// be confirmed before the lease's safety window closes.
 const DefaultDispatchLease = 30 * time.Second
 
 // dispatchCompleteTimeout bounds the bookkeeping call that releases an intent

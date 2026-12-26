@@ -227,11 +227,11 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	invocationCtx = claimCtx
 
 	if policy.Detached() {
-		e.detachCapability(ctx, execution, capabilityID)
+		e.detachCapability(invocationCtx, execution, capabilityID)
 		return
 	}
 
-	resolvedConfig, err := node.Configurations.Resolve(ctx, resolver.CapabilityEnvironment{
+	resolvedConfig, err := node.Configurations.Resolve(invocationCtx, resolver.CapabilityEnvironment{
 		// The `params` variable always exposes the canonical snake_case keys,
 		// whether the capability's input reached it through authored camelCase
 		// assembly params or through structured mapping targets. A single
@@ -252,21 +252,21 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		},
 	})
 	if err != nil {
-		e.publishFailure(ctx, execution, capabilityID, fmt.Errorf("resolve configurations for capability %s: %w", capabilityID, err))
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, fmt.Errorf("resolve configurations for capability %s: %w", capabilityID, err))
 		return
 	}
 
 	if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
-	if err := e.bus.Publish(ctx, event.New(event.CapabilityStarted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityStartedPayload{})); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+	if err := e.bus.Publish(invocationCtx, event.New(event.CapabilityStarted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityStartedPayload{})); err != nil {
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 	cr, err := e.registry.Resolve(node.Capability.Type)
 	if err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 
@@ -307,7 +307,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		func(retry retryNotice) error {
 			// The retry is announced before the lifecycle commits anything, in
 			// both modes. The intent is progress, not a new execution.
-			_ = e.bus.Publish(ctx, event.New(event.CapabilityRetry, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityRetryPayload{
+			_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityRetry, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityRetryPayload{
 				Attempt: retry.attempt, NextAttempt: retry.nextAttempt,
 				Delay: retry.delay.String(), Message: retry.err.Error(),
 			}))
@@ -342,18 +342,18 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	}
 	if suspend != nil {
 		if e.waitLifecycle == nil {
-			e.publishFailure(ctx, execution, capabilityID, ErrSuspendLifecycleUnavailable)
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, ErrSuspendLifecycleUnavailable)
 			return
 		}
 		spec, err := waitSpecFromSuspend(suspend)
 		if err != nil {
-			e.publishFailure(ctx, execution, capabilityID, err)
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 			return
 		}
 		// EnterWait uses the engine's context, not the attempt context: the
 		// wait must survive an attempt whose deadline or cancellation ended.
 		if err := e.waitLifecycle.EnterWait(invocationCtx, execution.ID, capabilityID, spec); err != nil {
-			e.publishFailure(ctx, execution, capabilityID, err)
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 			return
 		}
 		// Entering a wait is not a completion and produces no new event.
@@ -363,10 +363,20 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		output = map[string]any{}
 	}
 	if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 	_ = e.bus.Publish(ctx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+}
+
+// publishClaimFailure prevents a worker whose durable dispatch lease was lost
+// from recording a failure after ownership has moved to another worker. The
+// outer engine context is retained for event delivery when the claim is valid.
+func (e *ExecutorEngine) publishClaimFailure(ctx, claimCtx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
+	if errors.Is(context.Cause(claimCtx), errDispatchLeaseUnconfirmed) {
+		return
+	}
+	e.publishFailure(ctx, execution, capabilityID, err)
 }
 
 // claimDispatch takes ownership of the persisted dispatch intent for one ready

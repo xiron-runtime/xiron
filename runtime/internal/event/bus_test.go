@@ -91,7 +91,6 @@ func TestBusCloseReleasesExecutionSubscriptions(t *testing.T) {
 	}
 }
 
-
 func TestBusCloseUnblocksPublishToFullSubscription(t *testing.T) {
 	bus := NewBus()
 	sub, err := bus.Subscribe(All, 1)

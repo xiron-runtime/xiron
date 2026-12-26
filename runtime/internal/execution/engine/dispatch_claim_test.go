@@ -260,7 +260,7 @@ func TestClaimDispatchKeepsClaimedAttemptAcrossPeerRotation(t *testing.T) {
 	committer.allow(execution.ID, "cap", prior)
 	engineInstance := &ExecutorEngine{committer: committer, owner: "engine_test"}
 
-	release, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap", invocation{})
+	_, release, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap", invocation{})
 	if err != nil || !claimed {
 		t.Fatalf("claimDispatch = (claimed %v, err %v), want a claim", claimed, err)
 	}

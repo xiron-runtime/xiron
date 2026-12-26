@@ -283,7 +283,6 @@ func TestClaimDispatchKeepsClaimedAttemptAcrossPeerRotation(t *testing.T) {
 	}
 }
 
-
 // TestEngineRenewsDispatchLeaseDuringLongRunningInvocation verifies that the
 // engine keeps durable ownership alive while a capability is still executing.
 // The deliberately short lease makes the heartbeat observable without a

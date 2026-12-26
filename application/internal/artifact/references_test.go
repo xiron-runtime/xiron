@@ -190,3 +190,59 @@ func stringsOf(ch byte, n int) string {
 	}
 	return string(b)
 }
+
+
+func TestInventoryWithReferencesSeparatesVerifiedCandidatesFromUnsafeEntries(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	cas, err := NewFileCAS(filepath.Join(root, "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := NewReferenceCatalog(filepath.Join(root, "refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := filepath.Join(t.TempDir(), "verified.bin")
+	if err := os.WriteFile(source, []byte("verified candidate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cas.EnsureFile(ctx, source, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	corrupt := filepath.Join(cas.Root(), "sha256", stringsOf('c', 64))
+	if err := os.WriteFile(corrupt, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := filepath.Join(cas.Root(), "sha256", "not-a-digest")
+	if err := os.WriteFile(unsafe, []byte("unsafe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inventory, err := cas.InventoryWithReferences(ctx, catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(inventory.UnreferencedObjects); got != 3 {
+		t.Fatalf("unreferenced objects = %d, want all 3 diagnostic entries", got)
+	}
+	if got := len(inventory.VerifiedUnreferencedObjects); got != 1 {
+		t.Fatalf("verified unreferenced objects = %d, want only the digest-verified object", got)
+	}
+	if inventory.VerifiedUnreferencedObjects[0].State != ObjectVerified {
+		t.Fatalf("verified candidate state = %q", inventory.VerifiedUnreferencedObjects[0].State)
+	}
+	for _, candidate := range inventory.VerifiedUnreferencedObjects {
+		if candidate.Path == corrupt || candidate.Path == unsafe {
+			t.Fatalf("unsafe diagnostic entry leaked into verified candidates: %#v", candidate)
+		}
+	}
+	if _, err := os.Stat(corrupt); err != nil {
+		t.Fatalf("inventory must remain read-only for corrupt objects: %v", err)
+	}
+	if _, err := os.Stat(unsafe); err != nil {
+		t.Fatalf("inventory must remain read-only for unsafe objects: %v", err)
+	}
+}

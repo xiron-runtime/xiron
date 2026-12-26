@@ -132,8 +132,31 @@ func TestInventoryWithReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || len(items[0].References) != 2 {
+	if len(items.Objects) != 1 || len(items.Objects[0].References) != 2 {
 		t.Fatalf("unexpected inventory: %#v", items)
+	}
+	missing := "sha256:" + stringsOf('d', 64)
+	if err = c.Register(ctx, ReferenceExecution, "execution/42", missing); err != nil {
+		t.Fatal(err)
+	}
+	items, err = cas.InventoryWithReferences(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items.DanglingReferences) != 1 || items.DanglingReferences[0].Digest != missing {
+		t.Fatalf("dangling reference not reported: %#v", items.DanglingReferences)
+	}
+}
+
+func TestReferenceCatalogRejectsMissingCreationTime(t *testing.T) {
+	root := t.TempDir()
+	c, err := NewReferenceCatalog(root)
+	if err != nil { t.Fatal(err) }
+	path := filepath.Join(root, "invalid.json")
+	data := []byte(`{"kind":"project-lock","owner":"/repo","digest":"sha256:` + stringsOf('e', 64) + `"}`)
+	if err = os.WriteFile(path, data, 0o600); err != nil { t.Fatal(err) }
+	if _, err = c.List(context.Background()); err == nil {
+		t.Fatal("expected missing creation time to be rejected")
 	}
 }
 

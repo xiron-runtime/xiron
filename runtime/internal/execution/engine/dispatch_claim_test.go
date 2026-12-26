@@ -92,6 +92,13 @@ func (c *claimCommitter) CompleteDispatchIntent(_ context.Context, executionID, 
 	return nil
 }
 
+func (c *claimCommitter) SaveClaimedTransition(_ context.Context, _ *exec.Execution, capabilityID, attemptID core.ID, claimOwner, _ string, _ uint64) error {
+	if capabilityID == "" || attemptID == "" || claimOwner == "" {
+		return errors.New("claimed transition requires complete dispatch identity")
+	}
+	return nil
+}
+
 func (c *claimCommitter) ClaimFencingByOwner(context.Context, string) error {
 	return nil
 }

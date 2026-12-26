@@ -269,6 +269,30 @@ func WithDispatchOwnershipConfirmation(ctx context.Context, confirm func(context
 	return context.WithValue(ctx, dispatchOwnershipConfirmationKey{}, confirm)
 }
 
+// DispatchClaimIdentity identifies the exact intent generation and worker token
+// currently executing. It is distinct from runtime-owner identity.
+type DispatchClaimIdentity struct {
+	ExecutionID core.ID
+	CapabilityID core.ID
+	AttemptID core.ID
+	ClaimOwner string
+	RuntimeOwner string
+	OwnerRevision uint64
+}
+
+type dispatchClaimIdentityKey struct{}
+
+// WithDispatchClaimIdentity attaches the exact durable claim to a context.
+func WithDispatchClaimIdentity(ctx context.Context, identity DispatchClaimIdentity) context.Context {
+	return context.WithValue(ctx, dispatchClaimIdentityKey{}, identity)
+}
+
+// DispatchClaimFromContext returns the claim identity attached to ctx.
+func DispatchClaimFromContext(ctx context.Context) (DispatchClaimIdentity, bool) {
+	identity, ok := ctx.Value(dispatchClaimIdentityKey{}).(DispatchClaimIdentity)
+	return identity, ok
+}
+
 // ConfirmDispatchOwnership synchronously confirms the current dispatch claim.
 // Callers that mutate an execution should invoke it from inside RunTransition,
 // immediately before the mutation and durable commit.

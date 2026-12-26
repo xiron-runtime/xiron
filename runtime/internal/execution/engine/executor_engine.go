@@ -263,7 +263,15 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		if err := confirmDispatchOwnership(invocationCtx); err != nil {
 			return err
 		}
-		return execution.MarkCapabilityRunning(capabilityID)
+		before := execution.Snapshot()
+		if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
+			return err
+		}
+		if err := e.commitClaimedTransition(invocationCtx, execution); err != nil {
+			execution.Restore(before)
+			return err
+		}
+		return nil
 	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
@@ -376,12 +384,37 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		if err := confirmDispatchOwnership(invocationCtx); err != nil {
 			return err
 		}
-		return execution.MarkCapabilityCompleted(capabilityID, output)
+		before := execution.Snapshot()
+		if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
+			return err
+		}
+		if err := e.commitClaimedTransition(invocationCtx, execution); err != nil {
+			execution.Restore(before)
+			return err
+		}
+		return nil
 	}); err != nil {
 		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 	_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+}
+
+// commitClaimedTransition makes durable lifecycle state visible only after the
+// store atomically verifies runtime-owner fencing and the exact capability claim.
+func (e *ExecutorEngine) commitClaimedTransition(ctx context.Context, execution *exec.Execution) error {
+	if e.committer == nil {
+		return nil
+	}
+	identity, ok := exec.DispatchClaimFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("durable execution transition has no dispatch claim identity")
+	}
+	committer, ok := e.committer.(contracts.ClaimedTransitionCommitter)
+	if !ok {
+		return fmt.Errorf("durable dispatch committer does not support atomic claimed transitions")
+	}
+	return committer.SaveClaimedTransition(ctx, execution, identity.CapabilityID, identity.AttemptID, identity.ClaimOwner, identity.RuntimeOwner, identity.OwnerRevision)
 }
 
 // confirmDispatchOwnership delegates to the execution domain so scheduler-owned
@@ -473,6 +506,10 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		}
 		return renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
 	}
+	claimCtx = exec.WithDispatchClaimIdentity(claimCtx, exec.DispatchClaimIdentity{
+		ExecutionID: execution.ID, CapabilityID: capabilityID, AttemptID: attemptID,
+		ClaimOwner: claimOwner, RuntimeOwner: e.owner, OwnerRevision: e.ownerRevision,
+	})
 	claimCtx = exec.WithDispatchOwnershipConfirmation(claimCtx, func(confirmCtx context.Context) error {
 		if err := renewDispatchLease(confirmCtx, interval, renew); err != nil {
 			cause := errors.Join(errDispatchLeaseUnconfirmed, err)

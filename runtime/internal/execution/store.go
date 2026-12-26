@@ -180,6 +180,68 @@ func (s *ExecutionStore) Save(ctx context.Context, execution *Execution) error {
 	return nil
 }
 
+// SaveClaimedTransition persists an execution snapshot only while the exact
+// dispatch claim that produced the transition is still live. Both the runtime
+// owner fence and claim-token/lease check share the snapshot transaction.
+func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *Execution, capabilityID, attemptID shared.ID, claimOwner, runtimeOwnerID string, ownerRevision uint64) error {
+	if execution == nil {
+		return fmt.Errorf("execution is required")
+	}
+	if capabilityID == "" || attemptID == "" || claimOwner == "" {
+		return fmt.Errorf("capability ID, attempt ID, and dispatch claim owner are required")
+	}
+	if err := validateRuntimeFence(runtimeOwnerID, ownerRevision); err != nil {
+		return err
+	}
+	execution.saveMu.Lock()
+	defer execution.saveMu.Unlock()
+
+	key, err := s.key(execution.ID)
+	if err != nil {
+		return err
+	}
+	intentKey, err := dispatchIntentKey(execution.ID, capabilityID, attemptID)
+	if err != nil {
+		return err
+	}
+	var nextRevision uint64
+	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+		if ownerRevision != 0 {
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, ownerRevision); err != nil {
+				return err
+			}
+		}
+		data, err := tx.Get(ctx, intentKey)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return ErrDispatchIntentLeaseLost
+			}
+			return fmt.Errorf("read dispatch claim %s: %w", intentKey, err)
+		}
+		var intent DispatchIntent
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return fmt.Errorf("decode dispatch claim %s: %w", intentKey, err)
+		}
+		if intent.Owner != claimOwner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
+			return ErrDispatchIntentLeaseLost
+		}
+		next, err := writeExecutionRevision(ctx, tx, key, execution)
+		if err != nil {
+			return err
+		}
+		nextRevision = next
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("persist claimed execution %s transition: %w", execution.ID, err)
+	}
+	execution.setRevision(nextRevision)
+	if err := s.mem.Save(ctx, execution); err != nil {
+		return fmt.Errorf("record execution %s in memory after claimed transition: %w", execution.ID, err)
+	}
+	return nil
+}
+
 // SaveTransition atomically persists an execution's next revision together with
 // the dispatch intents produced by that state transition.
 //

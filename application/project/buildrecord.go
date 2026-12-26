@@ -190,6 +190,115 @@ func retainBuildArtifacts(projectRoot, fingerprint string, record *BuildRecord) 
 	return nil
 }
 
+// PruneBuildRecords removes obsolete immutable build records while preserving
+// the newest keep records and the build currently selected by current.json.
+// Artifact references are removed only after the corresponding build directory
+// has been deleted; a catalog cleanup failure therefore leaves conservative
+// stale roots rather than making a still-present build collectible.
+//
+// The operation fails closed if any build directory or record is malformed.
+// It never deletes CAS objects. A caller should serialize pruning with builds
+// for the same project.
+func PruneBuildRecords(projectRoot string, keep int) ([]string, error) {
+	if keep < 1 {
+		return nil, fmt.Errorf("build retention count must be at least 1")
+	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+	buildsRoot := filepath.Join(root, xironDirectory, buildsDirectory)
+	entries, err := os.ReadDir(buildsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read build directory: %w", err)
+	}
+	current, err := LoadCurrentPointer(root)
+	if err != nil && err != ErrNotBuilt {
+		return nil, fmt.Errorf("read current build before pruning: %w", err)
+	}
+	type retainedBuild struct {
+		fingerprint string
+		builtAt time.Time
+		path string
+	}
+	builds := make([]retainedBuild, 0, len(entries))
+	for _, entry := range entries {
+		path := filepath.Join(buildsRoot, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, fmt.Errorf("inspect build %q: %w", entry.Name(), err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("build entry %q is not a regular directory", entry.Name())
+		}
+		var record BuildRecord
+		if err := LoadBuildRecord(root, entry.Name(), &record); err != nil {
+			return nil, fmt.Errorf("validate build %q before pruning: %w", entry.Name(), err)
+		}
+		if record.Fingerprint != entry.Name() {
+			return nil, fmt.Errorf("build directory %q contains record for %q", entry.Name(), record.Fingerprint)
+		}
+		builds = append(builds, retainedBuild{fingerprint: entry.Name(), builtAt: record.BuiltAt, path: path})
+	}
+	if current != "" {
+		found := false
+		for _, build := range builds {
+			if build.fingerprint == current {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("current build %q is missing; refusing to prune", current)
+		}
+	}
+	sort.Slice(builds, func(i, j int) bool {
+		if builds[i].builtAt.Equal(builds[j].builtAt) {
+			return builds[i].fingerprint > builds[j].fingerprint
+		}
+		return builds[i].builtAt.After(builds[j].builtAt)
+	})
+	protected := make(map[string]bool, keep+1)
+	for i := 0; i < len(builds) && i < keep; i++ {
+		protected[builds[i].fingerprint] = true
+	}
+	if current != "" {
+		protected[current] = true
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		return nil, err
+	}
+	references, err := catalog.List(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("list artifact references before pruning: %w", err)
+	}
+	removed := make([]string, 0)
+	for _, build := range builds {
+		if protected[build.fingerprint] {
+			continue
+		}
+		if err := os.RemoveAll(build.path); err != nil {
+			return removed, fmt.Errorf("remove build %q: %w", build.fingerprint, err)
+		}
+		ownerPrefix := filepath.ToSlash(filepath.Join("project", root, "build", build.fingerprint)) + "/"
+		for _, ref := range references {
+			if ref.Kind != artifact.ReferenceBuildArtifact || !strings.HasPrefix(ref.Owner, ownerPrefix) {
+				continue
+			}
+			if err := catalog.Remove(context.Background(), ref.Kind, ref.Owner, ref.Digest); err != nil {
+				return removed, fmt.Errorf("remove artifact reference for build %q: %w", build.fingerprint, err)
+			}
+		}
+		removed = append(removed, build.fingerprint)
+	}
+	sort.Strings(removed)
+	return removed, nil
+}
+
 // LoadBuildRecord reads the immutable build record for a fingerprint.
 func LoadBuildRecord(projectRoot, fingerprint string, out *BuildRecord) error {
 	if out == nil {

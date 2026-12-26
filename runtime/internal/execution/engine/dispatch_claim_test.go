@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -394,5 +395,36 @@ func TestEngineCancelsInvocationWhenLeaseRenewalFails(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("invocation continued after lease renewal failed")
+	}
+}
+
+func TestRenewDispatchLeaseRetriesTransientFailure(t *testing.T) {
+	calls := 0
+	err := renewDispatchLease(context.Background(), 100*time.Millisecond, func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("renewDispatchLease: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("renew attempts = %d, want 2", calls)
+	}
+}
+
+func TestRenewDispatchLeaseDoesNotRetryLostOwnership(t *testing.T) {
+	calls := 0
+	err := renewDispatchLease(context.Background(), 100*time.Millisecond, func(context.Context) error {
+		calls++
+		return exec.ErrDispatchIntentLeaseLost
+	})
+	if !errors.Is(err, exec.ErrDispatchIntentLeaseLost) {
+		t.Fatalf("renewDispatchLease error = %v, want lease lost", err)
+	}
+	if calls != 1 {
+		t.Fatalf("renew attempts = %d, want 1 for terminal ownership loss", calls)
 	}
 }

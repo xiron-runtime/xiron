@@ -427,15 +427,13 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 				case <-claimCtx.Done():
 					return
 				case <-ticker.C:
-					renewCtx, cancel := context.WithTimeout(context.WithoutCancel(claimCtx), min(interval, 5*time.Second))
-					var err error
-					if e.ownerRevision != 0 {
-						err = fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
-					} else {
-						err = renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
+					renew := func(renewCtx context.Context) error {
+						if e.ownerRevision != 0 {
+							return fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
+						}
+						return renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
 					}
-					cancel()
-					if err != nil {
+					if err := renewDispatchLease(claimCtx, interval, renew); err != nil {
 						slog.Error("renew dispatch intent lease",
 							slog.String("execution_id", string(execution.ID)),
 							slog.String("capability_id", string(capabilityID)),
@@ -472,6 +470,54 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 			)
 		}
 	}, true, nil
+}
+
+// renewDispatchLease retries bounded transient storage failures while the
+// current lease still has a safety window. Ownership loss and runtime fencing
+// failures are terminal: retrying those could let a stale worker continue.
+func renewDispatchLease(ctx context.Context, interval time.Duration, renew func(context.Context) error) error {
+	if interval <= 0 {
+		return fmt.Errorf("dispatch lease renewal interval must be positive")
+	}
+	deadline := time.Now().Add(interval)
+	delay := min(interval/10, 100*time.Millisecond)
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	var lastErr error
+	for attempt := 0; attempt <= 5; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		renewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(interval, 5*time.Second))
+		err := renew(renewCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, exec.ErrDispatchIntentLeaseLost) || errors.Is(err, storage.ErrOwnerConflict) {
+			return err
+		}
+		lastErr = err
+		if attempt == 5 {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		timer := time.NewTimer(min(delay, remaining))
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(delay*2, 100*time.Millisecond)
+	}
+	return fmt.Errorf("dispatch lease renewal retries exhausted: %w", lastErr)
 }
 
 // detachCapability announces that a capability's work is handed off to a separate

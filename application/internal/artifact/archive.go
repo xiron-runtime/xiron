@@ -282,7 +282,9 @@ func inspectArchive(f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, s
 
 func archivePathDepth(name string) int {
 	trimmed := strings.TrimSuffix(name, "/")
-	if trimmed == "" { return 0 }
+	if trimmed == "" {
+		return 0
+	}
 	return strings.Count(trimmed, "/") + 1
 }
 

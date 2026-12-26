@@ -16,6 +16,11 @@ type ArchiveLimits struct {
 	MaxPathDepth  int
 }
 
+var (
+	// ErrArchiveLimitExceeded reports a host-configured archive resource ceiling violation.
+	ErrArchiveLimitExceeded = artifact.ErrArchiveLimitExceeded
+)
+
 // IsArchive reports whether path is a gzip-compressed tarball.
 func IsArchive(path string) bool {
 	return artifact.IsArchive(path)

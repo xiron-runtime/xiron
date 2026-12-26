@@ -710,7 +710,6 @@ func TestDigestTreeExcludingMetadata(t *testing.T) {
 	}
 }
 
-
 func TestExtractTarGzWithLimitsRejectsBeforeWriting(t *testing.T) {
 	tests := []struct {
 		name   string

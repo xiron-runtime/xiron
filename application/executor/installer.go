@@ -73,6 +73,16 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	if err := i.materialize(ctx, pkg, stage); err != nil {
 		return nil, fmt.Errorf("install executor %s@%s: %w", pkg.Type, pkg.Version, err)
 	}
+	// Preserve the transport-object identity separately from the installed tree digest.
+	artifactPath := filepath.Join(stage, ".artifact")
+	if artifactInfo, statErr := os.Lstat(artifactPath); statErr == nil && artifactInfo.Mode().IsRegular() {
+		pkg.ArtifactDigest, err = artifact.DigestFile(artifactPath)
+		if err != nil { return nil, fmt.Errorf("digest staged executor archive: %w", err) }
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect staged executor archive: %w", statErr)
+	} else {
+		pkg.ArtifactDigest = ""
+	}
 
 	// 2. runtime.json must be present and authoritative.
 	manifestDir := stage
@@ -179,7 +189,8 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	rec := RecordFor(&Installed{
 		Type:         pkg.Type,
 		Version:      pkg.Version,
-		Digest:       pkg.Digest,
+		Digest:         pkg.Digest,
+		ArtifactDigest: pkg.ArtifactDigest,
 		Registry:     pkg.Registry,
 		Platform:     PlatformForRuntime(m.Runtime.Type),
 		RootDir:      finalDir,

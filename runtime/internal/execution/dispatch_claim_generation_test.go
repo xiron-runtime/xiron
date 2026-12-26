@@ -14,7 +14,7 @@ func TestExpiredClaimCannotCompleteReplacementBySameEngine(t *testing.T) {
 	ctx := context.Background()
 	raw := openSQLiteAt(t, t.TempDir())
 	store := NewExecutionStore(raw)
-	intent := newDispatchIntent()
+	intent := NewDispatchIntent("execution", "capability", "attempt")
 	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("enqueue dispatch intent: %v", err)
 	}

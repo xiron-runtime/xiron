@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 	"github.com/xiron-runtime/xiron/shared/types/protocol"
 	providertypes "github.com/xiron-runtime/xiron/shared/types/provider"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 )
 
 const (
@@ -78,6 +80,10 @@ type AssemblyBuild struct {
 	// installed for this Assembly's requirements. Empty when built-in only.
 	Executors []executorrt.ResolvedExecutor `json:"executors,omitempty"`
 
+	// ArtifactDigest is the SHA-256 digest of the canonical manifest retained
+	// in the project artifact CAS for this immutable build.
+	ArtifactDigest string `json:"artifactDigest,omitempty"`
+
 	// Providers is the frozen provider identity set resolved from the
 	// installed store for this Assembly's executor kinds. Empty
 	// when only in-process built-in executors are used.
@@ -118,6 +124,9 @@ func CurrentPointerPath(projectRoot string) string {
 // given fingerprint. The record is written to .xiron/builds/<fingerprint>/build.json.
 // The current pointer is NOT updated; call UpdateCurrentPointer separately.
 func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error {
+	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {
+		return fmt.Errorf("retain build artifacts: %w", err)
+	}
 	dir := BuildDir(projectRoot, fingerprint)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create build directory: %w", err)
@@ -129,6 +138,54 @@ func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error 
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write build record: %w", err)
+	}
+	return nil
+}
+
+// retainBuildArtifacts copies every Assembly manifest into the project CAS and
+// registers a durable root owned by the immutable build record. Old build roots
+// intentionally remain until a future explicit build-pruning operation removes
+// the corresponding record and references together.
+func retainBuildArtifacts(projectRoot, fingerprint string, record *BuildRecord) error {
+	if record == nil {
+		return fmt.Errorf("build record is nil")
+	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return err
+	}
+	cas, err := artifact.NewFileCAS(filepath.Join(root, xironDirectory, "objects", "builds"))
+	if err != nil {
+		return err
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(root, xironDirectory, "objects", "references"))
+	if err != nil {
+		return err
+	}
+	for index := range record.Assemblies {
+		assembly := &record.Assemblies[index]
+		// Older records without a manifest path remain readable, but cannot
+		// root a build artifact in the CAS.
+		if strings.TrimSpace(assembly.ManifestPath) == "" {
+			continue
+		}
+		manifestPath := filepath.Clean(filepath.Join(root, filepath.FromSlash(assembly.ManifestPath)))
+		rel, err := filepath.Rel(root, manifestPath)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("assembly %q manifest path escapes project root", assembly.Name)
+		}
+		digest, err := artifact.DigestFile(manifestPath)
+		if err != nil {
+			return fmt.Errorf("digest manifest for assembly %q: %w", assembly.Name, err)
+		}
+		if _, _, err := cas.EnsureFile(context.Background(), manifestPath, digest); err != nil {
+			return fmt.Errorf("retain manifest for assembly %q: %w", assembly.Name, err)
+		}
+		owner := filepath.ToSlash(filepath.Join("project", root, "build", fingerprint, assembly.Name))
+		if err := catalog.Register(context.Background(), artifact.ReferenceBuildArtifact, owner, digest); err != nil {
+			return fmt.Errorf("register manifest for assembly %q: %w", assembly.Name, err)
+		}
+		assembly.ArtifactDigest = digest
 	}
 	return nil
 }

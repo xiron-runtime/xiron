@@ -193,7 +193,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 	}
 	beforeSet := make(map[string]struct{}, len(before))
 	for _, ref := range before {
-		beforeSet[string(ref.Kind)+"\\x00"+ref.Owner+"\\x00"+ref.Digest] = struct{}{}
+		beforeSet[string(ref.Kind) + "\\x00" + ref.Owner + "\\x00" + ref.Digest] = struct{}{}
 	}
 	published := false
 	defer func() {
@@ -207,7 +207,7 @@ func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) 
 			return
 		}
 		for _, ref := range after {
-			key := string(ref.Kind)+"\\x00"+ref.Owner+"\\x00"+ref.Digest
+			key := string(ref.Kind) + "\\x00" + ref.Owner + "\\x00" + ref.Digest
 			if _, existed := beforeSet[key]; existed || ref.Kind != artifact.ReferenceBuildArtifact {
 				continue
 			}

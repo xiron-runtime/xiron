@@ -298,7 +298,6 @@ func TestGenerationLeasePinsResolvedDigestAcrossReplacementAndRemoval(t *testing
 	}
 }
 
-
 func TestExecutorGenerationLifecycleMaintainsArchiveReferences(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)

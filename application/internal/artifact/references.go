@@ -101,6 +101,7 @@ func (c *ReferenceCatalog) Remove(ctx context.Context,kind ReferenceKind,owner,d
 }
 
 func (c *ReferenceCatalog) List(ctx context.Context)([]ObjectReference,error){
+ if ctx==nil { ctx=context.Background() }
  unlock,err:=c.lock(ctx);if err!=nil{return nil,err};defer unlock()
  entries,err:=os.ReadDir(c.root);if err!=nil{return nil,err}
  refs:=make([]ObjectReference,0,len(entries))

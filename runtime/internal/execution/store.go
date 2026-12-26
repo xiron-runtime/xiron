@@ -180,6 +180,31 @@ func (s *ExecutionStore) Save(ctx context.Context, execution *Execution) error {
 	return nil
 }
 
+// verifyDispatchClaimTx validates the exact worker token and an unexpired
+// lease inside the caller's storage transaction. It is shared by ordinary
+// claimed snapshot commits and durable wait commits.
+func verifyDispatchClaimTx(ctx context.Context, tx storage.KV, executionID, capabilityID, attemptID shared.ID, claimOwner string) error {
+	intentKey, err := dispatchIntentKey(executionID, capabilityID, attemptID)
+	if err != nil {
+		return err
+	}
+	data, err := tx.Get(ctx, intentKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return ErrDispatchIntentLeaseLost
+		}
+		return fmt.Errorf("read dispatch claim %s: %w", intentKey, err)
+	}
+	var intent DispatchIntent
+	if err := json.Unmarshal(data, &intent); err != nil {
+		return fmt.Errorf("decode dispatch claim %s: %w", intentKey, err)
+	}
+	if intent.Owner != claimOwner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
+		return ErrDispatchIntentLeaseLost
+	}
+	return nil
+}
+
 // SaveClaimedTransition persists an execution snapshot only while the exact
 // dispatch claim that produced the transition is still live. Both the runtime
 // owner fence and claim-token/lease check share the snapshot transaction.
@@ -222,8 +247,8 @@ func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *E
 		if err := json.Unmarshal(data, &intent); err != nil {
 			return fmt.Errorf("decode dispatch claim %s: %w", intentKey, err)
 		}
-		if intent.Owner != claimOwner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
-			return ErrDispatchIntentLeaseLost
+		if err := verifyDispatchClaimTx(ctx, tx, execution.ID, capabilityID, attemptID, claimOwner); err != nil {
+			return err
 		}
 		next, err := writeExecutionRevision(ctx, tx, key, execution)
 		if err != nil {
@@ -1813,6 +1838,17 @@ func (s *ExecutionStore) SaveWaitTransition(ctx context.Context, req WaitTransit
 			}
 			if err := storage.ClaimFencingTx(ctx, tx, req.OwnerID, req.OwnerRevision); err != nil {
 				return fmt.Errorf("persist wait transition %s: %w", execution.ID, err)
+			}
+		}
+		// Engine-originated retry and suspend transitions carry the dispatch
+		// identity. Validate it in this same transaction as the wait snapshot,
+		// timer, and follow-up intent writes.
+		if claim, ok := DispatchClaimFromContext(ctx); ok {
+			if claim.ExecutionID != execution.ID {
+				return fmt.Errorf("dispatch claim execution %s does not match wait transition %s", claim.ExecutionID, execution.ID)
+			}
+			if err := verifyDispatchClaimTx(ctx, tx, claim.ExecutionID, claim.CapabilityID, claim.AttemptID, claim.ClaimOwner); err != nil {
+				return err
 			}
 		}
 		if delivery != nil {

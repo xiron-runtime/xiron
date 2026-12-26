@@ -52,6 +52,45 @@ func waitTimerFixture(t *testing.T, exec *Execution, capabilityID, attemptID sha
 	return key, WaitTimerWrite{Key: key, DueAt: dueAt, Data: payload}
 }
 
+func TestSaveClaimedTransitionFencesExactDispatchOwner(t *testing.T) {
+	ctx := context.Background()
+	store, execution, raw := newStoredWaitExecution(t, "cap_a")
+	capabilityID := shared.ID("cap_a")
+	attemptID, _ := execution.AttemptIdentity()
+	intent := NewDispatchIntent(execution.ID, capabilityID, attemptID)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	if _, won, err := store.ClaimDispatchIntent(ctx, intent, "worker-a", time.Minute); err != nil || !won {
+		t.Fatalf("ClaimDispatchIntent: won=%v err=%v", won, err)
+	}
+	before := durableRevision(t, store, execution.ID)
+	if err := store.SaveClaimedTransition(ctx, execution, capabilityID, attemptID, "worker-b", "", 0); !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("wrong-owner commit error = %v, want ErrDispatchIntentLeaseLost", err)
+	}
+	if got := durableRevision(t, store, execution.ID); got != before {
+		t.Fatalf("wrong-owner commit changed durable revision to %d, want %d", got, before)
+	}
+	if err := store.SaveClaimedTransition(ctx, execution, capabilityID, attemptID, "worker-a", "", 0); err != nil {
+		t.Fatalf("valid claimed transition: %v", err)
+	}
+	if got := durableRevision(t, store, execution.ID); got != before+1 {
+		t.Fatalf("valid claimed transition revision = %d, want %d", got, before+1)
+	}
+	if _, err := raw.Get(ctx, mustDispatchIntentKey(t, execution.ID, capabilityID, attemptID)); err != nil {
+		t.Fatalf("claim intent disappeared after transition: %v", err)
+	}
+}
+
+func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID shared.ID) string {
+	t.Helper()
+	key, err := dispatchIntentKey(executionID, capabilityID, attemptID)
+	if err != nil {
+		t.Fatalf("dispatchIntentKey: %v", err)
+	}
+	return key
+}
+
 func TestSaveWaitTransitionCommitsAllEffects(t *testing.T) {
 	ctx := context.Background()
 	capabilityID := shared.ID("cap_a")

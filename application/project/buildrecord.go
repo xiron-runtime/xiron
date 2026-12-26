@@ -106,6 +106,27 @@ type CurrentPointer struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// validateBuildFingerprint ensures a build identity is one portable path
+// component before it is used below .xiron/builds or persisted as current.
+// The production fingerprint is a SHA-256 hex digest; tests and migrations may
+// use other simple identifiers, so this validates path safety rather than hash
+// length or encoding.
+func validateBuildFingerprint(fingerprint string) error {
+	if strings.TrimSpace(fingerprint) == "" || fingerprint != strings.TrimSpace(fingerprint) {
+		return fmt.Errorf("build fingerprint is required")
+	}
+	for _, r := range fingerprint {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return fmt.Errorf("build fingerprint %q contains characters that are not portable in a path", fingerprint)
+		}
+	}
+	if fingerprint == "." || fingerprint == ".." {
+		return fmt.Errorf("build fingerprint %q is not a valid path component", fingerprint)
+	}
+	return nil
+}
+
 // BuildDir returns the immutable build directory for a given fingerprint.
 func BuildDir(projectRoot, fingerprint string) string {
 	return filepath.Join(projectRoot, xironDirectory, buildsDirectory, fingerprint)
@@ -152,6 +173,12 @@ func SaveBuildRecordAndSetCurrent(projectRoot, fingerprint string, record BuildR
 }
 
 func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) error {
+	if err := validateBuildFingerprint(fingerprint); err != nil {
+		return err
+	}
+	if record.Fingerprint != fingerprint {
+		return fmt.Errorf("build record fingerprint %q does not match destination %q", record.Fingerprint, fingerprint)
+	}
 	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {
 		return fmt.Errorf("retain build artifacts: %w", err)
 	}
@@ -412,6 +439,9 @@ func LoadBuildRecord(projectRoot, fingerprint string, out *BuildRecord) error {
 	if out == nil {
 		return fmt.Errorf("build record destination is nil")
 	}
+	if err := validateBuildFingerprint(fingerprint); err != nil {
+		return err
+	}
 	path := BuildRecordPath(projectRoot, fingerprint)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -459,6 +489,9 @@ func SaveCurrentPointer(projectRoot, fingerprint string) error {
 }
 
 func saveCurrentPointerLocked(projectRoot, fingerprint string) error {
+	if err := validateBuildFingerprint(fingerprint); err != nil {
+		return err
+	}
 	path := CurrentPointerPath(projectRoot)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create current pointer directory: %w", err)
@@ -508,8 +541,8 @@ func LoadCurrentPointer(projectRoot string) (string, error) {
 	if err := json.Unmarshal(data, &ptr); err != nil {
 		return "", fmt.Errorf("decode current pointer: %w", err)
 	}
-	if ptr.Fingerprint == "" {
-		return "", ErrNotBuilt
+	if err := validateBuildFingerprint(ptr.Fingerprint); err != nil {
+		return "", fmt.Errorf("decode current pointer: %w", err)
 	}
 	return ptr.Fingerprint, nil
 }

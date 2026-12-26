@@ -26,6 +26,42 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+func TestSaveBuildRecordRejectsUnsafeOrMismatchedFingerprint(t *testing.T) {
+	root := t.TempDir()
+	for _, fingerprint := range []string{"", "../outside", "..\\outside", "nested/path", "bad:name", ".", ".."} {
+		t.Run("unsafe_"+strings.ReplaceAll(fingerprint, "/", "_"), func(t *testing.T) {
+			record := BuildRecord{Fingerprint: fingerprint, BuiltAt: time.Now().UTC()}
+			if err := SaveBuildRecord(root, fingerprint, record); err == nil {
+				t.Fatalf("SaveBuildRecord(%q) succeeded; want path validation error", fingerprint)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(root, "outside", buildRecordFile)); !os.IsNotExist(err) {
+		t.Fatalf("unsafe fingerprint created an outside build record: %v", err)
+	}
+
+	record := BuildRecord{Fingerprint: "record-id", BuiltAt: time.Now().UTC()}
+	if err := SaveBuildRecord(root, "destination-id", record); err == nil {
+		t.Fatal("SaveBuildRecord accepted a record whose fingerprint differs from its destination")
+	}
+	if _, err := os.Stat(BuildDir(root, "destination-id")); !os.IsNotExist(err) {
+		t.Fatalf("mismatched record created a build directory: %v", err)
+	}
+}
+
+func TestLoadCurrentPointerRejectsUnsafeFingerprint(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(CurrentPointerPath(root)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(CurrentPointerPath(root), []byte(`{"fingerprint":"../outside"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCurrentPointer(root); err == nil {
+		t.Fatal("LoadCurrentPointer accepted a path-traversing fingerprint")
+	}
+}
+
 func TestBuildRecordRoundTrip(t *testing.T) {
 	root := t.TempDir()
 	fingerprint := "abc123"

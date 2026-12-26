@@ -52,6 +52,46 @@ func waitTimerFixture(t *testing.T, exec *Execution, capabilityID, attemptID sha
 	return key, WaitTimerWrite{Key: key, DueAt: dueAt, Data: payload}
 }
 
+func TestSaveWaitTransitionFencesDispatchClaimInSameTransaction(t *testing.T) {
+	ctx := context.Background()
+	store, execution, _ := newStoredWaitExecution(t, "cap_a")
+	capabilityID := shared.ID("cap_a")
+	attemptID, _ := execution.AttemptIdentity()
+	intent := NewDispatchIntent(execution.ID, capabilityID, attemptID)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	if _, won, err := store.ClaimDispatchIntent(ctx, intent, "worker-a", time.Minute); err != nil || !won {
+		t.Fatalf("ClaimDispatchIntent: won=%v err=%v", won, err)
+	}
+	makeRunning(t, execution, capabilityID)
+	nextAttempt := time.Now().UTC().Add(time.Minute)
+	if err := execution.BeginRetryWait(capabilityID, nextAttempt); err != nil {
+		t.Fatalf("BeginRetryWait: %v", err)
+	}
+	before := durableRevision(t, store, execution.ID)
+	wrongClaim := WithDispatchClaimIdentity(ctx, DispatchClaimIdentity{
+		ExecutionID: execution.ID, CapabilityID: capabilityID, AttemptID: attemptID, ClaimOwner: "worker-b",
+	})
+	_, err := store.SaveWaitTransition(wrongClaim, WaitTransitionRequest{Execution: execution})
+	if !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("wrong-owner wait commit error = %v, want ErrDispatchIntentLeaseLost", err)
+	}
+	if got := durableRevision(t, store, execution.ID); got != before {
+		t.Fatalf("wrong-owner wait commit changed durable revision to %d, want %d", got, before)
+	}
+	validClaim := WithDispatchClaimIdentity(ctx, DispatchClaimIdentity{
+		ExecutionID: execution.ID, CapabilityID: capabilityID, AttemptID: attemptID, ClaimOwner: "worker-a",
+	})
+	result, err := store.SaveWaitTransition(validClaim, WaitTransitionRequest{Execution: execution})
+	if err != nil {
+		t.Fatalf("valid claimed wait commit: %v", err)
+	}
+	if result.Revision != before+1 || durableRevision(t, store, execution.ID) != before+1 {
+		t.Fatalf("valid claimed wait revision = result %d, durable %d; want %d", result.Revision, durableRevision(t, store, execution.ID), before+1)
+	}
+}
+
 func TestSaveClaimedTransitionFencesExactDispatchOwner(t *testing.T) {
 	ctx := context.Background()
 	store, execution, raw := newStoredWaitExecution(t, "cap_a")

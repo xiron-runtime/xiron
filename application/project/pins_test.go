@@ -30,7 +30,7 @@ func TestExecutorsFileUpsertReplacesByType(t *testing.T) {
 
 	var file ExecutorsFile
 	file.Upsert(ExecutorPin{Type: "github:read", Version: "1.0.0"})
-	file.Upsert(ExecutorPin{Type: "github:read", Version: "1.5.0", Registry: "github"})
+	file.Upsert(ExecutorPin{Type: "github:read", Version: "1.5.0", Registry: "github", ArtifactDigest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	file.Upsert(ExecutorPin{Type: "other:tool", Version: "2.0.0"})
 
 	if len(file.Pins) != 2 {

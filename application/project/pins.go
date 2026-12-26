@@ -23,7 +23,7 @@ type ExecutorPin struct {
 	Registry string `json:"registry,omitempty"`
 
 	// Digest is the verified artifact digest recorded at install time.
-	Digest string `json:"digest,omitempty"`
+	Digest         string `json:"digest,omitempty"`
 	ArtifactDigest string `json:"artifactDigest,omitempty"`
 }
 

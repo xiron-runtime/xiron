@@ -1,8 +1,8 @@
 package executor
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -243,7 +243,22 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 	if err != nil {
 		return err
 	}
-	owner := projectArtifactOwner(cfg.ProjectDir, installed.Type)
+	return publishProjectPin(ctx, cfg.ProjectDir, pins, pin, previous, refs, project.SaveExecutorsFile)
+}
+
+// publishProjectPin keeps the CAS root and project lock in a safe publication
+// order. A failed lock write rolls back only a newly introduced root; an old
+// root is removed only after the replacement lock has been published.
+func publishProjectPin(
+	ctx context.Context,
+	projectRoot string,
+	pins project.ExecutorsFile,
+	pin project.ExecutorPin,
+	previous *project.ExecutorPin,
+	refs *artifact.ReferenceCatalog,
+	save func(string, project.ExecutorsFile) error,
+) error {
+	owner := projectArtifactOwner(projectRoot, pin.Type)
 	newReference := pin.ArtifactDigest != "" &&
 		(previous == nil || previous.ArtifactDigest != pin.ArtifactDigest)
 	if pin.ArtifactDigest != "" {
@@ -252,12 +267,9 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 		}
 	}
 	pins.Upsert(pin)
-	if err := project.SaveExecutorsFile(cfg.ProjectDir, pins); err != nil {
-		publishErr := fmt.Errorf("pin executor %s@%s: %w", installed.Type, installed.Version, err)
+	if err := save(projectRoot, pins); err != nil {
+		publishErr := fmt.Errorf("pin executor %s@%s: %w", pin.Type, pin.Version, err)
 		if newReference {
-			// The lock file was not published, so this newly registered root
-			// must not survive as an orphan. Keep an existing root untouched
-			// when the previous pin already named the same artifact.
 			if removeErr := refs.Remove(ctx, artifact.ReferenceProjectLock, owner, pin.ArtifactDigest); removeErr != nil {
 				return errors.Join(publishErr, fmt.Errorf("roll back project artifact reference: %w", removeErr))
 			}

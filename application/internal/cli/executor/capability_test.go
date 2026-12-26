@@ -19,6 +19,73 @@ import (
 	"github.com/xiron-runtime/xiron/application/project"
 )
 
+func TestPublishProjectPinRollsBackReferenceWhenLockWriteFails(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(root, "refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := project.ExecutorPin{Type: "example:echo", Version: "1.0.0", ArtifactDigest: "sha256:" + strings.Repeat("a", 64)}
+	wantErr := errors.New("simulated lock publication failure")
+	err = publishProjectPin(ctx, filepath.Join(root, "project"), project.ExecutorsFile{}, pin, nil, refs,
+		func(string, project.ExecutorsFile) error { return wantErr })
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("publishProjectPin error = %v, want wrapped save error", err)
+	}
+	listed, err := refs.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("failed lock publication leaked artifact references: %#v", listed)
+	}
+}
+
+func TestPublishProjectPinReplacesReferenceOnlyAfterLockWrite(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(root, "refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(root, "project")
+	owner := projectArtifactOwner(projectRoot, "example:echo")
+	oldDigest := "sha256:" + strings.Repeat("b", 64)
+	newDigest := "sha256:" + strings.Repeat("c", 64)
+	if err := refs.Register(ctx, artifact.ReferenceProjectLock, owner, oldDigest); err != nil {
+		t.Fatal(err)
+	}
+	previous := &project.ExecutorPin{Type: "example:echo", Version: "1.0.0", ArtifactDigest: oldDigest}
+	pin := project.ExecutorPin{Type: "example:echo", Version: "2.0.0", ArtifactDigest: newDigest}
+	var saved project.ExecutorsFile
+	err = publishProjectPin(ctx, projectRoot, project.ExecutorsFile{}, pin, previous, refs,
+		func(_ string, file project.ExecutorsFile) error {
+			listed, err := refs.List(ctx)
+			if err != nil {
+				return err
+			}
+			if len(listed) != 2 {
+				return fmt.Errorf("during lock publication found %d roots, want old and new", len(listed))
+			}
+			saved = file
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := refs.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Digest != newDigest {
+		t.Fatalf("post-publication references = %#v, want only new digest", listed)
+	}
+	if len(saved.Pins) != 1 || saved.Pins[0].ArtifactDigest != newDigest {
+		t.Fatalf("published project lock = %#v", saved)
+	}
+}
+
 func executeCommand(t *testing.T, cmd *cobra.Command, ctx context.Context, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	var out, errOut bytes.Buffer

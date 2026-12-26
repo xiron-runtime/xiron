@@ -147,17 +147,35 @@ func TestRenewDispatchIntentExtendsOnlyLiveOwnerLease(t *testing.T) {
 	s := NewExecutionStore(store)
 	ctx := context.Background()
 	intent := newDispatchIntent()
-	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil { t.Fatal(err) }
-	if _, won, err := s.ClaimDispatchIntent(ctx, intent, "owner-a", time.Second); err != nil || !won { t.Fatalf("claim = %v, %v; want success", won, err) }
+	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, err := s.ClaimDispatchIntent(ctx, intent, "owner-a", time.Second); err != nil || !won {
+		t.Fatalf("claim = %v, %v; want success", won, err)
+	}
 	before, err := readDispatchIntent(t, store, intent)
-	if err != nil { t.Fatal(err) }
-	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-b", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) { t.Fatalf("foreign renewal = %v, want lease lost", err) }
-	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); err != nil { t.Fatalf("renew: %v", err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-b", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("foreign renewal = %v, want lease lost", err)
+	}
+	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
 	after, err := readDispatchIntent(t, store, intent)
-	if err != nil { t.Fatal(err) }
-	if !after.LeaseExpiresAt.After(*before.LeaseExpiresAt) { t.Fatalf("renewed expiry %v did not extend %v", after.LeaseExpiresAt, before.LeaseExpiresAt) }
-	if err := s.ReleaseDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a"); err != nil { t.Fatal(err) }
-	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) { t.Fatalf("renew released claim = %v, want lease lost", err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.LeaseExpiresAt.After(*before.LeaseExpiresAt) {
+		t.Fatalf("renewed expiry %v did not extend %v", after.LeaseExpiresAt, before.LeaseExpiresAt)
+	}
+	if err := s.ReleaseDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) {
+		t.Fatalf("renew released claim = %v, want lease lost", err)
+	}
 }
 
 func TestRenewDispatchIntentRejectsExpiredLease(t *testing.T) {
@@ -165,8 +183,12 @@ func TestRenewDispatchIntentRejectsExpiredLease(t *testing.T) {
 	s := NewExecutionStore(store)
 	ctx := context.Background()
 	intent := newDispatchIntent()
-	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil { t.Fatal(err) }
-	if _, won, err := s.ClaimDispatchIntent(ctx, intent, "owner-a", time.Millisecond); err != nil || !won { t.Fatalf("claim = %v, %v; want success", won, err) }
+	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatal(err)
+	}
+	if _, won, err := s.ClaimDispatchIntent(ctx, intent, "owner-a", time.Millisecond); err != nil || !won {
+		t.Fatalf("claim = %v, %v; want success", won, err)
+	}
 	time.Sleep(5 * time.Millisecond)
 	if err := s.RenewDispatchIntent(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "owner-a", time.Minute); !errors.Is(err, ErrDispatchIntentLeaseLost) {
 		t.Fatalf("renew expired lease = %v, want lease lost", err)

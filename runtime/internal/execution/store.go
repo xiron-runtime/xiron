@@ -1184,16 +1184,26 @@ func (s *ExecutionStore) RenewDispatchIntentFenced(ctx context.Context, executio
 		return fmt.Errorf("valid dispatch owner, positive lease, and paired runtime fence are required")
 	}
 	key, err := dispatchIntentKey(executionID, capabilityID, attemptID)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
 		if revision != 0 {
-			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil { return err }
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil {
+				return err
+			}
 		}
 		data, err := tx.Get(ctx, key)
-		if errors.Is(err, storage.ErrNotFound) { return ErrDispatchIntentLeaseLost }
-		if err != nil { return fmt.Errorf("read dispatch intent %s for renewal: %w", key, err) }
+		if errors.Is(err, storage.ErrNotFound) {
+			return ErrDispatchIntentLeaseLost
+		}
+		if err != nil {
+			return fmt.Errorf("read dispatch intent %s for renewal: %w", key, err)
+		}
 		var intent DispatchIntent
-		if err := json.Unmarshal(data, &intent); err != nil { return fmt.Errorf("decode dispatch intent %s for renewal: %w", key, err) }
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return fmt.Errorf("decode dispatch intent %s for renewal: %w", key, err)
+		}
 		now := time.Now().UTC()
 		if intent.Owner != owner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(now) {
 			return ErrDispatchIntentLeaseLost
@@ -1201,14 +1211,20 @@ func (s *ExecutionStore) RenewDispatchIntentFenced(ctx context.Context, executio
 		expires := now.Add(lease)
 		intent.LeaseExpiresAt = &expires
 		encoded, err := json.Marshal(&intent)
-		if err != nil { return fmt.Errorf("marshal dispatch intent %s renewal: %w", key, err) }
+		if err != nil {
+			return fmt.Errorf("marshal dispatch intent %s renewal: %w", key, err)
+		}
 		if err := tx.CompareAndSwap(ctx, key, data, encoded); err != nil {
-			if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrNotFound) { return ErrDispatchIntentLeaseLost }
+			if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrNotFound) {
+				return ErrDispatchIntentLeaseLost
+			}
 			return fmt.Errorf("write dispatch intent %s renewal: %w", key, err)
 		}
 		return nil
 	})
-	if err != nil { return fmt.Errorf("renew dispatch intent %s: %w", key, err) }
+	if err != nil {
+		return fmt.Errorf("renew dispatch intent %s: %w", key, err)
+	}
 	return nil
 }
 

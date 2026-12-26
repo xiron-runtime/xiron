@@ -361,23 +361,35 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 // owns the work. Without a committer it reports claimed=true and a no-op
 // release, which is how the non-durable modes keep their existing behavior.
 func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Execution, capabilityID core.ID, policy invocation) (context.Context, func(), bool, error) {
-	if e.committer == nil { return ctx, func() {}, true, nil }
+	if e.committer == nil {
+		return ctx, func() {}, true, nil
+	}
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
 	lease := DefaultDispatchLease
-	if policy.timeout > 0 { lease += policy.timeout }
+	if policy.timeout > 0 {
+		lease += policy.timeout
+	}
 	var won bool
 	var claimErr error
 	if e.ownerRevision != 0 {
 		fenced, ok := e.committer.(contracts.FencedDispatchCommitter)
-		if !ok { return nil, nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing") }
+		if !ok {
+			return nil, nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing")
+		}
 		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, e.owner, lease, e.owner, e.ownerRevision)
 	} else {
-		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil { return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err) }
+		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil {
+			return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
+		}
 		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, e.owner, lease)
 	}
-	if claimErr != nil { return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr) }
-	if !won { return ctx, func() {}, false, nil }
+	if claimErr != nil {
+		return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
+	}
+	if !won {
+		return ctx, func() {}, false, nil
+	}
 
 	claimCtx, cancelClaim := context.WithCancel(ctx)
 	stopRenewal, renewalDone := make(chan struct{}), make(chan struct{})
@@ -385,15 +397,19 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	fencedRenewer, canRenewFenced := e.committer.(contracts.FencedDispatchLeaseRenewer)
 	if (e.ownerRevision == 0 && canRenew) || (e.ownerRevision != 0 && canRenewFenced) {
 		interval := lease / 3
-		if interval <= 0 { interval = time.Millisecond }
+		if interval <= 0 {
+			interval = time.Millisecond
+		}
 		go func() {
 			defer close(renewalDone)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				select {
-				case <-stopRenewal: return
-				case <-claimCtx.Done(): return
+				case <-stopRenewal:
+					return
+				case <-claimCtx.Done():
+					return
 				case <-ticker.C:
 					renewCtx, cancel := context.WithTimeout(context.WithoutCancel(claimCtx), min(interval, 5*time.Second))
 					var err error
@@ -404,14 +420,20 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 					}
 					cancel()
 					if err != nil {
-						slog.Error("renew dispatch intent lease", slog.String("execution_id", string(execution.ID)), slog.String("capability_id", string(capabilityID)), slog.String("error", err.Error()))
+						slog.Error("renew dispatch intent lease",
+							slog.String("execution_id", string(execution.ID)),
+							slog.String("capability_id", string(capabilityID)),
+							slog.String("error", err.Error()),
+						)
 						cancelClaim()
 						return
 					}
 				}
 			}
 		}()
-	} else { close(renewalDone) }
+	} else {
+		close(renewalDone)
+	}
 
 	return claimCtx, func() {
 		close(stopRenewal)
@@ -426,7 +448,13 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		} else {
 			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, e.owner)
 		}
-		if completeErr != nil { slog.Error("complete dispatch intent", slog.String("execution_id", string(execution.ID)), slog.String("capability_id", string(capabilityID)), slog.String("error", completeErr.Error())) }
+		if completeErr != nil {
+			slog.Error("complete dispatch intent",
+				slog.String("execution_id", string(execution.ID)),
+				slog.String("capability_id", string(capabilityID)),
+				slog.String("error", completeErr.Error()),
+			)
+		}
 	}, true, nil
 }
 

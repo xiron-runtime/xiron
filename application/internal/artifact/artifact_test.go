@@ -355,6 +355,40 @@ func TestExtractTarGzAllowsDirectoryEntries(t *testing.T) {
 	}
 }
 
+func TestContextAwareTreeOperationsStopWhenCancelled(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	destination := filepath.Join(root, "destination")
+	if err := os.MkdirAll(filepath.Join(source, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "nested", "payload"), []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(destination, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := DigestTreeExcludingContext(ctx, source); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DigestTreeExcludingContext error = %v, want context.Canceled", err)
+	}
+	if err := CopyDirContext(ctx, source, destination); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CopyDirContext error = %v, want context.Canceled", err)
+	}
+	if err := CopyFileContext(ctx, filepath.Join(source, "nested", "payload"), filepath.Join(destination, "payload"), 0o600); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CopyFileContext error = %v, want context.Canceled", err)
+	}
+	entries, err := os.ReadDir(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("cancelled tree operations created destination entries: %v", entries)
+	}
+}
+
 func TestDigestTreeIsDeterministicAndPathSensitive(t *testing.T) {
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "provider.runtime.json"), []byte("{}"), 0o644); err != nil {

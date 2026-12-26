@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,20 @@ import (
 // retain their executable bit (normalized to 0755 or 0644), while all other
 // metadata is deliberately not preserved.
 func CopyDir(src, dst string) error {
+	return CopyDirContext(context.Background(), src, dst)
+}
+
+// CopyDirContext recursively copies a tree and observes cancellation between
+// directory entries and during every file transfer. A cancelled copy may
+// leave already completed entries in dst; callers should discard that staging
+// directory rather than treating it as a complete tree.
+func CopyDirContext(ctx context.Context, src, dst string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	source, err := openTreeRoot(src)
 	if err != nil {
 		return err
@@ -25,10 +40,13 @@ func CopyDir(src, dst string) error {
 	}
 	defer destination.Close()
 
-	return copyTreeDirectory(source, destination, ".")
+	return copyTreeDirectory(ctx, source, destination, ".")
 }
 
-func copyTreeDirectory(source, destination *os.Root, dir string) error {
+func copyTreeDirectory(ctx context.Context, source, destination *os.Root, dir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sourceDir, err := openTreeDirectory(source, dir)
 	if err != nil {
 		return err
@@ -43,6 +61,9 @@ func copyTreeDirectory(source, destination *os.Root, dir string) error {
 	}
 
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rel := entry.Name()
 		if dir != "." {
 			rel = filepath.Join(dir, entry.Name())
@@ -66,7 +87,7 @@ func copyTreeDirectory(source, destination *os.Root, dir string) error {
 			if err := ensureCopyDirectory(destination, rel); err != nil {
 				return err
 			}
-			if err := copyTreeDirectory(source, destination, rel); err != nil {
+			if err := copyTreeDirectory(ctx, source, destination, rel); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():
@@ -93,7 +114,7 @@ func copyTreeDirectory(source, destination *os.Root, dir string) error {
 				return err
 			}
 
-			_, copyErr := io.Copy(out, in)
+			_, copyErr := copyWithContext(ctx, out, in)
 			inputCloseErr := in.Close()
 			if copyErr != nil {
 				_ = out.Close()
@@ -136,6 +157,18 @@ func ensureCopyDirectory(root *os.Root, rel string) error {
 // destination leaf must not exist. mode supplies the destination permissions;
 // all source metadata other than its bytes is deliberately ignored.
 func CopyFile(src, dst string, mode os.FileMode) error {
+	return CopyFileContext(context.Background(), src, dst, mode)
+}
+
+// CopyFileContext copies a regular file while observing cancellation. An
+// incomplete destination is removed before returning an error.
+func CopyFileContext(ctx context.Context, src, dst string, mode os.FileMode) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	sourceRoot, err := openTreeRoot(filepath.Dir(src))
 	if err != nil {
 		return err
@@ -176,7 +209,7 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 		}
 	}()
 
-	_, copyErr := io.Copy(out, in)
+	_, copyErr := copyWithContext(ctx, out, in)
 	inputCloseErr := in.Close()
 	if copyErr != nil {
 		_ = out.Close()

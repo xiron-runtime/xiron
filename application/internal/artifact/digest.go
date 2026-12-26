@@ -98,6 +98,18 @@ func DigestTree(rootPath string) (string, error) {
 // exact, normalized slash-separated relative paths. It is intended for store
 // metadata that records the digest of the payload and must not hash itself.
 func DigestTreeExcluding(rootPath string, excluded ...string) (string, error) {
+	return DigestTreeExcludingContext(context.Background(), rootPath, excluded...)
+}
+
+// DigestTreeExcludingContext computes the canonical tree digest and stops
+// enumeration or hashing when ctx is cancelled.
+func DigestTreeExcludingContext(ctx context.Context, rootPath string, excluded ...string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	exclusions := make(map[string]struct{}, len(excluded))
 	for _, name := range excluded {
 		if name == "" || filepath.IsAbs(name) {
@@ -119,7 +131,7 @@ func DigestTreeExcluding(rootPath string, excluded ...string) (string, error) {
 	defer root.Close()
 
 	var files []treeFile
-	if err := collectTreeFiles(root, ".", &files); err != nil {
+	if err := collectTreeFiles(ctx, root, ".", &files); err != nil {
 		return "", err
 	}
 	if len(exclusions) > 0 {
@@ -138,6 +150,9 @@ func DigestTreeExcluding(rootPath string, excluded ...string) (string, error) {
 	h := sha256.New()
 	var length [8]byte
 	for _, entry := range files {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		binary.BigEndian.PutUint64(length[:], uint64(len(entry.path)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(entry.path))
@@ -152,7 +167,7 @@ func DigestTreeExcluding(rootPath string, excluded ...string) (string, error) {
 		}
 
 		counter := &countingWriter{w: h}
-		_, copyErr := io.Copy(counter, f)
+		_, copyErr := copyWithContext(ctx, counter, f)
 		closeErr := f.Close()
 		if copyErr != nil {
 			return "", copyErr

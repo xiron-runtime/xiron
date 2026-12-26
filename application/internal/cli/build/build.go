@@ -365,15 +365,9 @@ func saveBuildRecord(root, fingerprint string, assemblies []project.AssemblyBuil
 		BuiltAt:     time.Now().UTC(),
 		Assemblies:  assemblies,
 	}
-	if err := project.SaveBuildRecord(root, fingerprint, record); err != nil {
-		return fmt.Errorf("save build record: %w", err)
+	if err := project.SaveBuildRecordAndSetCurrent(root, fingerprint, record); err != nil {
+		return fmt.Errorf("publish build record and current pointer: %w", err)
 	}
-
-	// Update the current build pointer atomically.
-	if err := project.SaveCurrentPointer(root, fingerprint); err != nil {
-		return fmt.Errorf("save current pointer: %w", err)
-	}
-
 	return nil
 }
 

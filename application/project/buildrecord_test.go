@@ -312,6 +312,43 @@ func TestBuildRecordRetainsManifestInCAS(t *testing.T) {
 	}
 }
 
+func TestSaveBuildRecordAndSetCurrentPublishesAsOneLifecycleOperation(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(".xiron", "assemblies", "demo", "manifest.json")
+	writeFile(t, filepath.Join(root, manifest), `{"assembly":"demo"}`)
+	record := BuildRecord{
+		Fingerprint: "atomic-build",
+		BuiltAt:     time.Now().UTC(),
+		Assemblies: []AssemblyBuild{{
+			Name:         "demo",
+			ManifestPath: filepath.ToSlash(manifest),
+		}},
+	}
+	if err := SaveBuildRecordAndSetCurrent(root, record.Fingerprint, record); err != nil {
+		t.Fatalf("publish build and current pointer: %v", err)
+	}
+	current, err := LoadCurrentPointer(root)
+	if err != nil || current != record.Fingerprint {
+		t.Fatalf("current pointer = %q, err=%v", current, err)
+	}
+	var persisted BuildRecord
+	if err := LoadBuildRecord(root, current, &persisted); err != nil {
+		t.Fatalf("load published build: %v", err)
+	}
+	if persisted.Fingerprint != record.Fingerprint || len(persisted.Assemblies) != 1 || persisted.Assemblies[0].ArtifactDigest == "" {
+		t.Fatalf("published record is incomplete: %+v", persisted)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, xironDirectory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".current-") || strings.HasPrefix(entry.Name(), ".build-") {
+			t.Fatalf("staging file leaked after publication: %s", entry.Name())
+		}
+	}
+}
+
 func TestPruneBuildRecordsPreservesCurrentAndRemovesOnlyObsoleteRoots(t *testing.T) {
 	root := t.TempDir()
 	builtAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

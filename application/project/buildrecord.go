@@ -130,6 +130,28 @@ func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error 
 		return fmt.Errorf("lock project builds: %w", err)
 	}
 	defer unlock()
+	return saveBuildRecordLocked(projectRoot, fingerprint, record)
+}
+
+// SaveBuildRecordAndSetCurrent publishes a complete immutable build and makes
+// it current while holding one project lock. This prevents pruning or another
+// build from observing the gap between record publication and pointer update.
+func SaveBuildRecordAndSetCurrent(projectRoot, fingerprint string, record BuildRecord) error {
+	unlock, err := lockBuildRecords(projectRoot)
+	if err != nil {
+		return fmt.Errorf("lock project builds: %w", err)
+	}
+	defer unlock()
+	if err := saveBuildRecordLocked(projectRoot, fingerprint, record); err != nil {
+		return err
+	}
+	if err := saveCurrentPointerLocked(projectRoot, fingerprint); err != nil {
+		return fmt.Errorf("save current pointer: %w", err)
+	}
+	return nil
+}
+
+func saveBuildRecordLocked(projectRoot, fingerprint string, record BuildRecord) error {
 	if err := retainBuildArtifacts(projectRoot, fingerprint, &record); err != nil {
 		return fmt.Errorf("retain build artifacts: %w", err)
 	}
@@ -142,15 +164,33 @@ func SaveBuildRecord(projectRoot, fingerprint string, record BuildRecord) error 
 	if err != nil {
 		return fmt.Errorf("encode build record: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("write build record: %w", err)
+	tmp, err := os.CreateTemp(dir, ".build-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create build record staging file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set build record permissions: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write build record staging file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync build record staging file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close build record staging file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("publish build record: %w", err)
 	}
 	return nil
 }
 
-// lockBuildRecords serializes build publication, current-pointer changes, and
-// pruning across independent Xiron processes. Keep the lock file persistent:
-// unlinking it after release can split waiters across different inodes.
 // lockBuildRecords serializes build publication, current-pointer changes, and
 // pruning across independent Xiron processes. Keep the lock file persistent:
 // unlinking it after release can split waiters across different inodes.
@@ -415,20 +455,41 @@ func SaveCurrentPointer(projectRoot, fingerprint string) error {
 		return fmt.Errorf("lock project builds: %w", err)
 	}
 	defer unlock()
+	return saveCurrentPointerLocked(projectRoot, fingerprint)
+}
+
+func saveCurrentPointerLocked(projectRoot, fingerprint string) error {
 	path := CurrentPointerPath(projectRoot)
-	ptr := CurrentPointer{Fingerprint: fingerprint}
-	data, err := json.MarshalIndent(ptr, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create current pointer directory: %w", err)
+	}
+	data, err := json.MarshalIndent(CurrentPointer{Fingerprint: fingerprint}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode current pointer: %w", err)
 	}
-	// Atomic write: write to temp file then rename
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write current pointer temp: %w", err)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".current-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create current pointer staging file: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename current pointer: %w", err)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set current pointer permissions: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write current pointer staging file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync current pointer staging file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close current pointer staging file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("publish current pointer: %w", err)
 	}
 	return nil
 }

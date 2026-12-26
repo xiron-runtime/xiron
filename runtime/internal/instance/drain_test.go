@@ -471,7 +471,6 @@ func TestSweepLeavesDetachedExecutionsForRestore(t *testing.T) {
 	}
 }
 
-
 // transientSaveRepository injects a single transient write failure into the
 // execution repository while preserving the real backend for all other calls.
 type transientSaveRepository struct {

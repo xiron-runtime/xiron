@@ -510,7 +510,10 @@ func renewDispatchLease(ctx context.Context, interval time.Duration, renew func(
 		select {
 		case <-ctx.Done():
 			if !timer.Stop() {
-				<-timer.C
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
 			return ctx.Err()
 		case <-timer.C:

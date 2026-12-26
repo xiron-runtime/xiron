@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -252,6 +253,33 @@ func (e *Execution) signalTerminal() {
 	default:
 		close(e.done)
 	}
+}
+
+// dispatchOwnershipConfirmationKey carries a claim-specific synchronous
+// ownership check across the engine/scheduler boundary. Durable wait transitions
+// invoke it only after acquiring the execution transition guard.
+type dispatchOwnershipConfirmationKey struct{}
+
+// WithDispatchOwnershipConfirmation attaches the active dispatch claim's
+// confirmation callback to ctx. A nil callback leaves ctx unchanged.
+func WithDispatchOwnershipConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
+	if confirm == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, dispatchOwnershipConfirmationKey{}, confirm)
+}
+
+// ConfirmDispatchOwnership synchronously confirms the current dispatch claim.
+// Callers that mutate an execution should invoke it from inside RunTransition,
+// immediately before the mutation and durable commit.
+func ConfirmDispatchOwnership(ctx context.Context) error {
+	confirm, ok := ctx.Value(dispatchOwnershipConfirmationKey{}).(func(context.Context) error)
+	if !ok {
+		return nil
+	}
+	confirmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return confirm(confirmCtx)
 }
 
 // RunTransition serializes one composite state transition on this Execution

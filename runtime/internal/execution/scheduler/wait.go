@@ -188,6 +188,9 @@ func (s *Scheduler) EnterWait(ctx context.Context, req WaitEntryRequest) error {
 	// The domain mutation, its `before` snapshot, and the commit share one
 	// transition guard so no other driver can commit between them.
 	return req.Execution.RunTransition(func() error {
+		if err := executionmodel.ConfirmDispatchOwnership(ctx); err != nil {
+			return err
+		}
 		// Build no effects here; an invalid key or payload must not leave the
 		// live execution waiting without a durable record.
 		before := req.Execution.Snapshot()
@@ -275,6 +278,9 @@ func (s *Scheduler) BeginRetryWait(ctx context.Context, req RetryWaitRequest) er
 	// The domain mutation, its `before` snapshot, and the commit share one
 	// transition guard so no other driver can commit between them.
 	return req.Execution.RunTransition(func() error {
+		if err := executionmodel.ConfirmDispatchOwnership(ctx); err != nil {
+			return err
+		}
 		before := req.Execution.Snapshot()
 		if err := req.Execution.BeginRetryWait(req.CapabilityID, req.NextAttemptAt); err != nil {
 			return err

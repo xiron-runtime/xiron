@@ -169,13 +169,13 @@ func TestDispatchOwnershipConfirmationWaitsForTransitionGuard(t *testing.T) {
 		t.Fatal("first transition did not acquire guard")
 	}
 
-	ctx := context.WithValue(context.Background(), dispatchLeaseConfirmationKey{}, func(context.Context) error {
+	ctx := exec.WithDispatchOwnershipConfirmation(context.Background(), func(context.Context) error {
 		confirmation <- struct{}{}
 		return nil
 	})
 	go func() {
 		secondDone <- execution.RunTransition(func() error {
-			return confirmDispatchOwnership(ctx)
+			return exec.ConfirmDispatchOwnership(ctx)
 		})
 	}()
 

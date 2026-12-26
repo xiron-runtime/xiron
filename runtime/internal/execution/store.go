@@ -25,7 +25,7 @@ var (
 
 	// ErrWaitTimerMissing reports that a required wait timer did not exist when
 	// the transition was committed. The transition is not committed.
-	ErrWaitTimerMissing = errors.New("execution: wait timer missing")
+	ErrWaitTimerMissing        = errors.New("execution: wait timer missing")
 	ErrDispatchIntentLeaseLost = errors.New("execution: dispatch intent lease lost")
 )
 

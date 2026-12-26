@@ -865,3 +865,55 @@ func TestReconcilerBatchClaimAndReleaseRequireCurrentRuntimeFence(t *testing.T) 
 		t.Fatalf("current-owner batch claims = %+v, want only second intent", claimed)
 	}
 }
+
+
+func TestRenewDispatchIntentFencesRuntimeOwnerTakeover(t *testing.T) {
+	ctx := context.Background()
+	raw := openTestStore(t)
+	s := NewExecutionStore(raw)
+	intent := newDispatchIntent()
+	if err := s.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("enqueue intent: %v", err)
+	}
+	daemon, err := raw.AcquireOwnerLease(ctx, "daemon-runtime", storage.OwnerRoleDaemon)
+	if err != nil {
+		t.Fatalf("acquire daemon owner lease: %v", err)
+	}
+	if _, won, err := s.ClaimDispatchIntentFenced(ctx, intent, "worker-a", time.Minute, daemon.OwnerID, daemon.Revision); err != nil || !won {
+		t.Fatalf("fenced claim = won %v, err %v; want success", won, err)
+	}
+	before, err := readDispatchIntent(t, raw, intent)
+	if err != nil {
+		t.Fatalf("read claimed intent: %v", err)
+	}
+	if err := s.RenewDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "worker-a", 2*time.Minute, daemon.OwnerID, daemon.Revision); err != nil {
+		t.Fatalf("renew under current fence: %v", err)
+	}
+	renewed, err := readDispatchIntent(t, raw, intent)
+	if err != nil {
+		t.Fatalf("read renewed intent: %v", err)
+	}
+	if !renewed.LeaseExpiresAt.After(*before.LeaseExpiresAt) {
+		t.Fatalf("renewed expiry %v did not extend %v", renewed.LeaseExpiresAt, before.LeaseExpiresAt)
+	}
+	project, err := raw.AcquireOwnerLease(ctx, "project-runtime", storage.OwnerRoleProject)
+	if err != nil {
+		t.Fatalf("preempt daemon owner lease: %v", err)
+	}
+	if project.Revision <= daemon.Revision {
+		t.Fatalf("project revision = %d, want greater than daemon revision %d", project.Revision, daemon.Revision)
+	}
+	if err := s.RenewDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, "worker-a", 3*time.Minute, daemon.OwnerID, daemon.Revision); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("renew with stale runtime fence = %v, want owner conflict", err)
+	}
+	afterStaleRenewal, err := readDispatchIntent(t, raw, intent)
+	if err != nil {
+		t.Fatalf("read intent after stale renewal: %v", err)
+	}
+	if !afterStaleRenewal.LeaseExpiresAt.Equal(*renewed.LeaseExpiresAt) {
+		t.Fatalf("stale renewal changed expiry to %v; want unchanged %v", afterStaleRenewal.LeaseExpiresAt, renewed.LeaseExpiresAt)
+	}
+	if afterStaleRenewal.Owner != "worker-a" {
+		t.Fatalf("stale renewal changed claim owner to %q", afterStaleRenewal.Owner)
+	}
+}

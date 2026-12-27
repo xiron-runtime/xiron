@@ -166,7 +166,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
-		for _, candidate := range outstanding {
+		for _, candidate := range append([]*executionmodel.DispatchIntent(nil), outstanding...) {
 			if candidate == nil || (protected != nil && candidate.ExecutionID == protected.ExecutionID && candidate.CapabilityID == protected.CapabilityID && candidate.AttemptID == protected.AttemptID) { continue }
 			exec, lookupErr := r.executions.Get(cleanupCtx, candidate.ExecutionID)
 			if lookupErr == nil && exec != nil && exec.InstanceID != r.cfg.InstanceID {

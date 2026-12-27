@@ -98,6 +98,29 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 	})
 
+	t.Run("transactional bounded prefix listing", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		prefix := mustPrefix(t, "tx-page", "items")
+		for _, suffix := range []string{"e", "a", "d", "b", "c"} {
+			if err := store.Put(ctx, prefix+suffix, []byte(suffix)); err != nil { t.Fatalf("put %s: %v", suffix, err) }
+		}
+		err := store.WithTx(ctx, func(tx storage.Tx) error {
+			lister, ok := tx.(storage.TxPrefixLister)
+			if !ok { t.Fatal("transaction does not implement TxPrefixLister"); return nil }
+			first, err := lister.ListAfter(ctx, prefix, "", 2)
+			if err != nil { return err }
+			if want := []string{prefix+"a", prefix+"b"}; !reflect.DeepEqual(first, want) { t.Fatalf("first page = %v, want %v", first, want) }
+			cursor := first[len(first)-1]
+			for _, key := range first { if err := tx.Delete(ctx, key); err != nil { return err } }
+			second, err := lister.ListAfter(ctx, prefix, cursor, 2)
+			if err != nil { return err }
+			if want := []string{prefix+"c", prefix+"d"}; !reflect.DeepEqual(second, want) { t.Fatalf("second page after deletion = %v, want %v", second, want) }
+			return nil
+		})
+		if err != nil { t.Fatalf("transactional prefix pagination: %v", err) }
+	})
+
 	t.Run("transaction commits", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()

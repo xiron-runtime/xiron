@@ -274,6 +274,11 @@ func TestClaimReadyDispatchIntentsRepairsOrphanedRecords(t *testing.T) {
 	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("EnqueueDispatchIntent: %v", err)
 	}
+	// Populate enough dispatch intents to cross multiple bounded cleanup pages.
+	for i := 0; i < 300; i++ {
+		bulk := NewDispatchIntent(exec.ID, shared.ID(fmt.Sprintf("cap_bulk_%03d", i)), shared.ID(fmt.Sprintf("attempt_bulk_%03d", i)))
+		if err := store.EnqueueDispatchIntent(ctx, bulk); err != nil { t.Fatalf("EnqueueDispatchIntent bulk %d: %v", i, err) }
+	}
 	intentKey := mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)
 	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
 	if err != nil {
@@ -390,6 +395,12 @@ func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	if err := store.Delete(ctx, exec.ID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
+	intentPrefix, err := storage.Prefix(dispatchIntentNamespace, string(exec.ID))
+	if err != nil { t.Fatalf("dispatch intent prefix: %v", err) }
+	if keys, err := raw.List(ctx, intentPrefix); err != nil { t.Fatalf("List dispatch intents: %v", err) } else if len(keys) != 0 { t.Fatalf("deleted execution retained dispatch intents: %d", len(keys)) }
+	readyPrefix, err := storage.Prefix(dispatchReadyNamespace, string(exec.ID))
+	if err != nil { t.Fatalf("dispatch ready prefix: %v", err) }
+	if keys, err := raw.List(ctx, readyPrefix); err != nil { t.Fatalf("List dispatch ready indexes: %v", err) } else if len(keys) != 0 { t.Fatalf("deleted execution retained dispatch ready indexes: %d", len(keys)) }
 	if keys, err := raw.ListTimers(ctx, "timers/"+string(exec.ID)+"/"); err != nil {
 		t.Fatalf("ListTimers: %v", err)
 	} else if len(keys) != 0 {

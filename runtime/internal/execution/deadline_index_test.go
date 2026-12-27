@@ -59,6 +59,10 @@ type noExecutionListStore struct {
 	mu     sync.Mutex
 	armed  bool
 	listed []string
+	pages  []struct {
+		prefix string
+		limit  int
+	}
 }
 
 func (s *noExecutionListStore) List(ctx context.Context, prefix string) ([]string, error) {
@@ -72,17 +76,56 @@ func (s *noExecutionListStore) List(ctx context.Context, prefix string) ([]strin
 	return s.Store.List(ctx, prefix)
 }
 
+func (s *noExecutionListStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	s.mu.Lock()
+	s.pages = append(s.pages, struct {
+		prefix string
+		limit  int
+	}{prefix: prefix, limit: limit})
+	s.mu.Unlock()
+	if lister, ok := s.Store.(storage.PrefixLister); ok {
+		return lister.ListAfter(ctx, prefix, after, limit)
+	}
+	all, err := s.Store.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, limit)
+	for _, key := range all {
+		if key > after {
+			keys = append(keys, key)
+			if len(keys) == limit {
+				break
+			}
+		}
+	}
+	return keys, nil
+}
+
 func (s *noExecutionListStore) arm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed = true
 	s.listed = nil
+	s.pages = nil
 }
 
 func (s *noExecutionListStore) prefixes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.listed...)
+}
+
+func (s *noExecutionListStore) pageCalls() []struct {
+	prefix string
+	limit  int
+} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]struct {
+		prefix string
+		limit  int
+	}(nil), s.pages...)
 }
 
 // TestExecutionDeadlineIndexTracksLifecycle covers every durable execution write
@@ -167,13 +210,16 @@ func TestExecutionDeadlineDiscoveryIsBoundedAndInstanceScoped(t *testing.T) {
 	guarded.arm()
 	assertDeadlineIDs(t, mustDueDeadlines(t, s, "inst_a", base.Add(5*time.Minute), 2), a1.ID, a2.ID)
 	assertDeadlineIDs(t, mustDueDeadlines(t, s, "inst_b", base.Add(5*time.Minute), 10), b1.ID)
-	prefixes := guarded.prefixes()
-	if len(prefixes) != 2 {
-		t.Fatalf("List prefixes = %v, want exactly two scoped reads", prefixes)
+	if prefixes := guarded.prefixes(); len(prefixes) != 0 {
+		t.Fatalf("unbounded List calls during discovery = %v, want none", prefixes)
 	}
-	for _, prefix := range prefixes {
-		if !strings.HasPrefix(prefix, "execution_deadlines/") {
-			t.Fatalf("discovery listed prefix %q, want an execution_deadlines prefix", prefix)
+	pages := guarded.pageCalls()
+	if len(pages) != 2 {
+		t.Fatalf("bounded deadline pages = %v, want exactly two scoped reads", pages)
+	}
+	for _, page := range pages {
+		if !strings.HasPrefix(page.prefix, "execution_deadlines/") || page.limit != 128 {
+			t.Fatalf("deadline page = %+v, want scoped prefix and page size 128", page)
 		}
 	}
 }

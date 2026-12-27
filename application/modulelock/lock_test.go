@@ -19,8 +19,8 @@ func sampleModule(version, requested string) Module {
 		Requested: requested,
 		Version:   version,
 		Source: Source{Type: "github", Identity: "acme/module", Repository: "acme/module", Release: "v" + version},
-		Archive: Digest{SHA256: digestA},
-		Manifest: Digest{SHA256: digestB},
+		Archive:      Digest{SHA256: digestA},
+		Manifest:     Digest{SHA256: digestB},
 		Dependencies: map[string]string{},
 		Executors: map[string]Executor{
 			"release-core": {

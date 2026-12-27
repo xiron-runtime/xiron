@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	FileName    = "xiron.modules.lock"
-	Kind        = "module-lock"
-	APIVersion  = "xiron/module-lock/v1"
-	LockVersion = 1
+	FileName     = "xiron.modules.lock"
+	Kind         = "module-lock"
+	APIVersion   = "xiron/module-lock/v1"
+	LockVersion  = 1
 	maxLockBytes = 16 << 20
 )
 

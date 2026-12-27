@@ -29,7 +29,7 @@ type Candidate struct {
 // Requirement is a user or transitive dependency constraint. SourceIdentity,
 // when set by an explicit source override, restricts candidate selection.
 type Requirement struct {
-	Version       string
+	Version        string
 	SourceIdentity string
 }
 

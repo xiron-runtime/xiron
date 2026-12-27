@@ -459,6 +459,9 @@ func (t timerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner st
 func (t timerTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	return listTimers(ctx, t.tx, prefix)
 }
+func (t timerTx) ListTimersAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listTimersAfter(ctx, t.tx, prefix, after, limit)
+}
 func (t timerTx) ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error) {
 	return claimTimer(ctx, t.tx, timerKey, owner, lease, time.Now())
 }
@@ -672,6 +675,17 @@ func renewTimer(ctx context.Context, q querier, key string, owner string, lease 
 		return false, fmt.Errorf("sqlite renew timer %q rows affected: %w", key, err)
 	}
 	return affected == 1, nil
+}
+
+func listTimersAfter(ctx context.Context, q querier, prefix, after string, limit int) ([]string, error) {
+	if limit <= 0 { return []string{}, nil }
+	rows, err := q.QueryContext(ctx, "SELECT key FROM timer_store WHERE key LIKE ? ESCAPE '\\\\' AND key > ? ORDER BY key LIMIT ?", escapeLike(prefix)+"%", after, limit)
+	if err != nil { return nil, fmt.Errorf("list timer keys after %q: %w", prefix, err) }
+	defer rows.Close()
+	keys := make([]string, 0, limit)
+	for rows.Next() { var key string; if err := rows.Scan(&key); err != nil { return nil, err }; keys = append(keys, key) }
+	if err := rows.Err(); err != nil { return nil, err }
+	return keys, nil
 }
 
 func listTimers(ctx context.Context, q querier, prefix string) ([]string, error) {

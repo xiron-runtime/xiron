@@ -2075,19 +2075,35 @@ func clearWaitTimersForExecutionInTx(ctx context.Context, tx storage.TimerTx, ex
 	if err != nil {
 		return fmt.Errorf("prefix wait timers for execution %s: %w", executionID, err)
 	}
-	keys, err := tx.ListTimers(ctx, prefix)
-	if err != nil {
-		return fmt.Errorf("list wait timers for terminal execution %s: %w", executionID, err)
-	}
-	for _, key := range keys {
-		if err := tx.DeleteTimer(ctx, key); err != nil {
-			return fmt.Errorf("delete wait timer %s for terminal execution %s: %w", key, executionID, err)
+	const pageSize = 128
+	cursor := ""
+	for {
+		var keys []string
+		if lister, ok := tx.(storage.TimerPrefixLister); ok {
+			keys, err = lister.ListTimersAfter(ctx, prefix, cursor, pageSize)
+		} else {
+			// Third-party timer stores retain the original compatibility path.
+			var all []string
+			all, err = tx.ListTimers(ctx, prefix)
+			if err == nil {
+				for _, key := range all {
+					if key > cursor { keys = append(keys, key); if len(keys) == pageSize { break } }
+				}
+			}
 		}
-		if err := deleteWaitDueIndexInTx(ctx, tx, key); err != nil {
-			return fmt.Errorf("delete wait due index for terminal execution %s: %w", executionID, err)
+		if err != nil { return fmt.Errorf("list wait timers for terminal execution %s: %w", executionID, err) }
+		if len(keys) == 0 { return nil }
+		for _, key := range keys {
+			cursor = key
+			if err := tx.DeleteTimer(ctx, key); err != nil {
+				return fmt.Errorf("delete wait timer %s for terminal execution %s: %w", key, executionID, err)
+			}
+			if err := deleteWaitDueIndexInTx(ctx, tx, key); err != nil {
+				return fmt.Errorf("delete wait due index for terminal execution %s: %w", executionID, err)
+			}
 		}
+		if len(keys) < pageSize { return nil }
 	}
-	return nil
 }
 
 // WaitTimerPayload is the opaque payload stored with a wait timer. The

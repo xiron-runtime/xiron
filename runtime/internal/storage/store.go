@@ -139,6 +139,12 @@ type PrefixLister interface {
 	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
 }
 
+// TimerPrefixLister provides bounded ordered scans inside a timer transaction.
+// It lets terminal cleanup delete large timer sets without materializing every key.
+type TimerPrefixLister interface {
+	ListTimersAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
 // TimerClaimReleaser is an optional transactional capability implemented by
 // timer backends that can relinquish a still-live claim without deleting the
 // timer. It is intentionally separate from TimerTx so third-party timer

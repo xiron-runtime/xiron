@@ -435,7 +435,21 @@ func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T
 	}
 	keyA, writeA := waitTimerFixture(t, exec, capabilityID, attemptID, dueAt, payload)
 	keyB, writeB := waitTimerFixture(t, exec, shared.ID("cap_b"), shared.NewID("attempt_"), dueAt.Add(time.Minute), payload)
-	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: []WaitTimerWrite{writeA, writeB}}}); err != nil {
+	writes := []WaitTimerWrite{writeA, writeB}
+	timerKeys := []string{keyA, keyB}
+	// Exercise several cleanup pages, including a partially filled final page.
+	for i := 0; i < 300; i++ {
+		capID := shared.ID(fmt.Sprintf("cap_bulk_%03d", i))
+		attempt := shared.ID(fmt.Sprintf("attempt_bulk_%03d", i))
+		timerPayload, err := EncodeWaitTimer(WaitTimerPayload{
+			ExecutionID: exec.ID, CapabilityID: capID, AttemptID: attempt, InstanceID: exec.InstanceID,
+		})
+		if err != nil { t.Fatalf("EncodeWaitTimer bulk %d: %v", i, err) }
+		key, write := waitTimerFixture(t, exec, capID, attempt, dueAt.Add(time.Duration(i+2)*time.Second), timerPayload)
+		timerKeys = append(timerKeys, key)
+		writes = append(writes, write)
+	}
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: writes}}); err != nil {
 		t.Fatalf("persist wait timers: %v", err)
 	}
 	if !exec.MarkCancelled(errors.New("test terminal cleanup")) {
@@ -451,7 +465,7 @@ func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T
 	if len(keys) != 0 {
 		t.Fatalf("terminal execution retained timers: %v", keys)
 	}
-	for _, key := range []string{keyA, keyB} {
+	for _, key := range timerKeys {
 		lookup, err := storage.WaitDueLookupKey(key)
 		if err != nil {
 			t.Fatalf("WaitDueLookupKey: %v", err)

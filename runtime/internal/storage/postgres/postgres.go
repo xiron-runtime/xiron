@@ -380,6 +380,9 @@ func (t timerTx) CompareAndSwap(ctx context.Context, key string, old, new []byte
 func (t timerTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
 }
+func (t timerTx) GetTimerRecord(ctx context.Context, timerKey string) (storage.Timer, error) {
+	return getTimerRecord(ctx, t.tx, timerKey, "$1")
+}
 func (t timerTx) GetTimer(ctx context.Context, timerKey string) ([]byte, error) {
 	return getTimer(ctx, t.tx, timerKey)
 }
@@ -521,6 +524,22 @@ func putTimer(ctx context.Context, q querier, key string, dueAt time.Time, data 
 		return fmt.Errorf("%w: %s", storage.ErrTimerLeased, key)
 	}
 	return nil
+}
+
+func getTimerRecord(ctx context.Context, q querier, key, placeholder string) (storage.Timer, error) {
+	var timer storage.Timer
+	var due sql.NullTime
+	var owner sql.NullString
+	var lease sql.NullTime
+	err := q.QueryRowContext(ctx, "SELECT key, due_at, owner, lease_expires_at, value FROM timer_store WHERE key = "+placeholder, key).
+		Scan(&timer.Key, &due, &owner, &lease, &timer.Data)
+	if errors.Is(err, sql.ErrNoRows) { return storage.Timer{}, fmt.Errorf("%w: %s", storage.ErrTimerNotFound, key) }
+	if err != nil { return storage.Timer{}, fmt.Errorf("postgres get timer record %q: %w", key, err) }
+	if due.Valid { timer.DueAt = due.Time }
+	if owner.Valid { timer.Owner = owner.String }
+	if lease.Valid { timer.LeaseExpiresAt = lease.Time }
+	timer.Data = append([]byte(nil), timer.Data...)
+	return timer, nil
 }
 
 func getTimer(ctx context.Context, q querier, key string) ([]byte, error) {

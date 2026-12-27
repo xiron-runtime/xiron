@@ -94,9 +94,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	runtimeOwnerID, revision := s.runtimeOwnerFence()
 	var claimed bool
 	if expectedClaimer, ok := s.waitStore.(interface {
-		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, string, uint64) (bool, error)
+		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, time.Time, string, uint64) (bool, error)
 	}); ok {
-		claimed, err = expectedClaimer.ClaimWaitTimerExpectedFenced(ctx, timer.Key, owner, s.pollConfig.Lease, timer.Data, runtimeOwnerID, revision)
+		claimed, err = expectedClaimer.ClaimWaitTimerExpectedFenced(ctx, timer.Key, owner, s.pollConfig.Lease, timer.Data, timer.DueAt, runtimeOwnerID, revision)
 	} else {
 		// Compatibility for isolated/custom WaitStore implementations. The
 		// durable ExecutionStore implements the expected-payload claim path.

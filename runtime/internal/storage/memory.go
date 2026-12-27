@@ -563,6 +563,13 @@ func (t memoryTimerTx) List(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
+func (t memoryTimerTx) GetTimerRecord(ctx context.Context, timerKey string) (Timer, error) {
+	if err := ctx.Err(); err != nil { return Timer{}, err }
+	entry, ok := t.store.timers[timerKey]
+	if !ok { return Timer{}, fmt.Errorf("%w: %s", ErrTimerNotFound, timerKey) }
+	return Timer{Key: timerKey, DueAt: entry.DueAt, Owner: entry.Owner, LeaseExpiresAt: entry.LeaseExpiresAt, Data: append([]byte(nil), entry.Data...)}, nil
+}
+
 func (t memoryTimerTx) GetTimer(ctx context.Context, timerKey string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

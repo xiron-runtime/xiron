@@ -1154,15 +1154,15 @@ type replacingBeforeClaimWaitStore struct {
 	claimed     bool
 }
 
-func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, runtimeOwnerID string, revision uint64) (bool, error) {
+func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
 	if key == s.timerKey {
 		if err := s.raw.PutTimer(ctx, key, s.dueAt, s.replacement); err != nil {
 			return false, err
 		}
 	}
 	claimed, err := s.WaitStore.(interface {
-		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, string, uint64) (bool, error)
-	}).ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, runtimeOwnerID, revision)
+		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, time.Time, string, uint64) (bool, error)
+	}).ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	s.claimed = claimed
 	return claimed, err
 }

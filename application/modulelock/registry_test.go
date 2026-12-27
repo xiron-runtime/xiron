@@ -8,9 +8,9 @@ import (
 )
 
 type testCandidateSource struct {
-	name string
+	name  string
 	items []Candidate
-	err error
+	err   error
 	calls int
 }
 
@@ -24,7 +24,9 @@ func TestRegistrySetMergesCandidatesWithConfiguredPriority(t *testing.T) {
 	preferred := &testCandidateSource{name: "preferred", items: []Candidate{candidate("1.0.0", "^1.0.0", "mirror-a", map[string]string{})}}
 	fallback := &testCandidateSource{name: "fallback", items: []Candidate{candidate("1.1.0", "^1.0.0", "mirror-b", map[string]string{})}}
 	set, err := NewRegistrySet(preferred, fallback)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := set.Candidates(context.Background(), "@acme/app")
 	if err != nil { t.Fatal(err) }
 	if len(got) != 2 || got[0].Priority != 0 || got[1].Priority != 1 {
@@ -75,13 +77,16 @@ func TestRegistrySetHonorsCancellationBetweenSources(t *testing.T) {
 	if _, err := set.Candidates(ctx, "@acme/app"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Candidates error = %v, want context cancellation", err)
 	}
-	if second.calls != 0 { t.Fatal("queried later source after cancellation") }
+	if second.calls != 0 {
+		t.Fatal("queried later source after cancellation")
+	}
 }
 
 type cancelingCandidateSource struct {
 	testCandidateSource
 	cancel context.CancelFunc
 }
+
 func (s *cancelingCandidateSource) Candidates(ctx context.Context, id string) ([]Candidate, error) {
 	s.cancel()
 	return nil, ErrRegistryNotFound
@@ -119,8 +124,12 @@ func TestRegistrySetCanAddSourcesWhileQueriesUseStableSnapshot(t *testing.T) {
 	second := &testCandidateSource{name: "second", items: []Candidate{candidate("1.0.0", "1.0.0", "second", map[string]string{})}}
 	set, err := NewRegistrySet(first)
 	if err != nil { t.Fatal(err) }
-	if _, err := set.Candidates(context.Background(), "@acme/app"); err != nil { t.Fatal(err) }
-	if err := set.Add(second); err != nil { t.Fatal(err) }
+	if _, err := set.Candidates(context.Background(), "@acme/app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Add(second); err != nil {
+		t.Fatal(err)
+	}
 	got, err := set.Candidates(context.Background(), "@acme/app")
 	if err != nil { t.Fatal(err) }
 	if len(got) != 2 || got[1].Priority != 1 {

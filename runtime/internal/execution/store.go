@@ -397,7 +397,6 @@ func (s *ExecutionStore) AdoptFenced(ctx context.Context, execution *Execution, 
 	return nil
 }
 
-
 // reconcileAdoptedDispatchReadyIndexInTx backfills the instance-scoped ready
 // index from legacy execution-scoped intents during recovery. It is idempotent;
 // the old global index remains available for rollback and is no longer used by

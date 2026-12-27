@@ -113,3 +113,17 @@ func TestRegistrySetRejectsNilContext(t *testing.T) {
 		t.Fatal("nil context must be rejected")
 	}
 }
+
+func TestRegistrySetCanAddSourcesWhileQueriesUseStableSnapshot(t *testing.T) {
+	first := &testCandidateSource{name: "first", items: []Candidate{candidate("1.0.0", "1.0.0", "first", map[string]string{})}}
+	second := &testCandidateSource{name: "second", items: []Candidate{candidate("1.0.0", "1.0.0", "second", map[string]string{})}}
+	set, err := NewRegistrySet(first)
+	if err != nil { t.Fatal(err) }
+	if _, err := set.Candidates(context.Background(), "@acme/app"); err != nil { t.Fatal(err) }
+	if err := set.Add(second); err != nil { t.Fatal(err) }
+	got, err := set.Candidates(context.Background(), "@acme/app")
+	if err != nil { t.Fatal(err) }
+	if len(got) != 2 || got[1].Priority != 1 {
+		t.Fatalf("after Add candidates = %#v", got)
+	}
+}

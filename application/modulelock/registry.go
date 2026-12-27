@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // ErrRegistryNotFound indicates that a configured source has no release for
@@ -23,6 +24,7 @@ type CandidateSource interface {
 // silently skipping an unavailable higher-priority source could change the
 // selected release and make the result dependent on transient network state.
 type RegistrySet struct {
+	mu      sync.RWMutex
 	sources []CandidateSource
 	names   map[string]struct{}
 }
@@ -51,6 +53,8 @@ func (r *RegistrySet) Add(source CandidateSource) error {
 	if name == "" {
 		return errors.New("Module registry source name is required")
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.names == nil {
 		r.names = make(map[string]struct{})
 	}
@@ -67,6 +71,8 @@ func (r *RegistrySet) Names() []string {
 	if r == nil {
 		return nil
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	names := make([]string, len(r.sources))
 	for i, source := range r.sources {
 		names[i] = source.Name()
@@ -81,14 +87,20 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 	if ctx == nil {
 		return nil, errors.New("Module registry query context is nil")
 	}
-	if r == nil || len(r.sources) == 0 {
+	if r == nil {
+		return nil, fmt.Errorf("%w: no Module registries configured", ErrRegistryNotFound)
+	}
+	r.mu.RLock()
+	sources := append([]CandidateSource(nil), r.sources...)
+	r.mu.RUnlock()
+	if len(sources) == 0 {
 		return nil, fmt.Errorf("%w: no Module registries configured", ErrRegistryNotFound)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var candidates []Candidate
-	for priority, source := range r.sources {
+	for priority, source := range sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

@@ -261,15 +261,15 @@ func TestRestoreLockedModulesRequiresConsistentLockBeforeRegistryAccess(t *testi
 	}
 	lock := modulelock.New()
 	lock.Modules["@acme/app"] = modulelock.Module{
-		Requested: "^1.0.0",
-		Version: "1.2.0",
-		Source: modulelock.Source{Type: "local", Identity: "local:workspace/@acme/app@1.2.0"},
-		Archive: modulelock.Digest{SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-		Manifest: modulelock.Digest{SHA256: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+		Requested:    "^1.0.0",
+		Version:      "1.2.0",
+		Source:       modulelock.Source{Type: "local", Identity: "local:workspace/@acme/app@1.2.0"},
+		Archive:      modulelock.Digest{SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Manifest:     modulelock.Digest{SHA256: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		Dependencies: map[string]string{},
 		Executors: map[string]modulelock.Executor{"core": {
-			Protocol: "xiron/executor/v1",
-			Runtime: "process",
+			Protocol:  "xiron/executor/v1",
+			Runtime:   "process",
 			Artifacts: map[string]string{"linux-amd64": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
 		}},
 	}

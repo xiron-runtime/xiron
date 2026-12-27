@@ -2347,6 +2347,7 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, in
 	}
 	return owned, nil
 }
+
 // releaseClaimedDispatchIntents releases every intent in claimed behind owner's
 // fence. It detaches from ctx and bounds the work so a failed claim cannot leave
 // owned intents behind when the caller's context is cancelled. Every release is

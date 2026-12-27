@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,5 +58,23 @@ func TestFileCASInventoryHonorsCancellation(t *testing.T) {
 	cancel()
 	if _, err := cas.Inventory(ctx); err == nil {
 		t.Fatal("Inventory with canceled context unexpectedly succeeded")
+	}
+}
+
+func TestFileCASInventoryRejectsSymlinkObjectNamespace(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "unrelated"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "sha256")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cas, err := NewFileCAS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cas.Inventory(context.Background()); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("Inventory through symlink namespace error = %v, want ErrManifestInvalid", err)
 	}
 }

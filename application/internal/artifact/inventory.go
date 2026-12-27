@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -42,10 +43,17 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(root)
+	rootInfo, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect CAS object namespace: %w", err)
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return nil, fmt.Errorf("%w: CAS object namespace is not a real directory", ErrManifestInvalid)
+	}
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("read CAS object namespace: %w", err)
 	}
@@ -76,7 +84,7 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 				info.Reason = statErr.Error()
 			} else {
 				info.Size = fileInfo.Size()
-				actual, hashErr := DigestFileContext(ctx, path)
+				actual, hashErr := digestRegularFileContext(ctx, path, fileInfo)
 				if hashErr != nil {
 					info.Reason = hashErr.Error()
 				} else if actual != info.Digest {
@@ -91,4 +99,34 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
 	return result, nil
+}
+
+ 
+// digestRegularFileContext hashes the enumerated object without following a
+// path that was replaced by a symlink between ReadDir and Open.
+func digestRegularFileContext(ctx context.Context, path string, enumerated os.FileInfo) (string, error) {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(enumerated, current) {
+		return "", fmt.Errorf("%w: CAS object changed or is not a regular file", ErrManifestInvalid)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(current, opened) {
+		return "", fmt.Errorf("%w: CAS object changed while opening", ErrManifestInvalid)
+	}
+	h := sha256.New()
+	if _, err := copyWithContext(ctx, h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("sha256:%x", h.Sum(nil)), nil
 }

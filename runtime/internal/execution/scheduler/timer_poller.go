@@ -314,7 +314,12 @@ func (s *Scheduler) releaseClaimedTimer(ctx context.Context, key, owner string) 
 	if !ok {
 		return fmt.Errorf("wait store does not support fenced timer claim release")
 	}
-	_, err := releaser.ReleaseWaitTimerClaimBeforeFenced(ctx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
+	// Cleanup must still be possible when the poll request is cancelled: using
+	// its context here would strand the claim until lease expiry. Detach
+	// cancellation but bound the storage operation so shutdown cannot hang.
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := releaser.ReleaseWaitTimerClaimBeforeFenced(releaseCtx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
 	if err != nil {
 		return fmt.Errorf("release claimed wait timer %s: %w", key, err)
 	}

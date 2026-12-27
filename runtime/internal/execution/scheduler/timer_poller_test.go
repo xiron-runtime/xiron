@@ -308,6 +308,57 @@ func TestPollDueTimersReleasesClaimAfterTransientExecutionReadFailure(t *testing
 	}
 }
 
+type cancelingExecutionRepository struct {
+	contracts.ExecutionRepository
+	cancel context.CancelFunc
+	err    error
+}
+
+func (r *cancelingExecutionRepository) Get(context.Context, core.ID) (*executionmodel.Execution, error) {
+	r.cancel()
+	return nil, r.err
+}
+
+func TestPollDueTimersReleasesClaimWhenRequestIsCancelled(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	readErr := errors.New("request cancelled during execution read")
+	sched.executions = &cancelingExecutionRepository{
+		ExecutionRepository: h.store,
+		cancel:              cancel,
+		err:                 readErr,
+	}
+	if count, err := sched.PollDueTimers(ctx, h.exec.InstanceID); count != 0 || !errors.Is(err, readErr) {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, read failure)", count, err)
+	}
+
+	dueTimers, err := h.raw.DueTimers(context.Background(), time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueTimers after cancellation: %v", err)
+	}
+	for _, candidate := range dueTimers {
+		if candidate.Key == key {
+			if candidate.Owner != "" || !candidate.LeaseExpiresAt.IsZero() {
+				t.Fatalf("claim after cancellation = owner %q lease %s; want released", candidate.Owner, candidate.LeaseExpiresAt)
+			}
+			sched.executions = h.store
+			if count, err := sched.PollDueTimers(context.Background(), h.exec.InstanceID); err != nil || count != 1 {
+				t.Fatalf("retry after cancellation = (%d, %v), want (1, nil)", count, err)
+			}
+			return
+		}
+	}
+	t.Fatal("timer missing from due set after cancellation")
+}
+
 func TestPollDueTimersUsesFreshTimeAfterExecutionRead(t *testing.T) {
 	h := newWaitHarness(t)
 	sched := h.scheduler(t)

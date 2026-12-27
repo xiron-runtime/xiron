@@ -28,7 +28,9 @@ func TestRegistrySetMergesCandidatesWithConfiguredPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := set.Candidates(context.Background(), "@acme/app")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0].Priority != 0 || got[1].Priority != 1 {
 		t.Fatalf("candidate priorities = %#v", got)
 	}
@@ -44,7 +46,9 @@ func TestRegistrySetIgnoresOnlyNotFoundAndFailsClosedOnSourceError(t *testing.T)
 	missing := &testCandidateSource{name: "missing", err: ErrRegistryNotFound}
 	available := &testCandidateSource{name: "available", items: []Candidate{candidate("1.0.0", "1.0.0", "origin", map[string]string{})}}
 	set, err := NewRegistrySet(missing, available)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, err := set.Candidates(context.Background(), "@acme/app"); err != nil || len(got) != 1 {
 		t.Fatalf("not-found aggregation = %d candidates, %v", len(got), err)
 	}
@@ -52,7 +56,9 @@ func TestRegistrySetIgnoresOnlyNotFoundAndFailsClosedOnSourceError(t *testing.T)
 	transient := errors.New("registry unavailable")
 	broken := &testCandidateSource{name: "broken", err: transient}
 	set, err = NewRegistrySet(available, broken)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := set.Candidates(context.Background(), "@acme/app"); !errors.Is(err, transient) {
 		t.Fatalf("source failure = %v, want wrapped transient error", err)
 	}
@@ -73,7 +79,9 @@ func TestRegistrySetHonorsCancellationBetweenSources(t *testing.T) {
 	first := &cancelingCandidateSource{testCandidateSource: testCandidateSource{name: "first"}, cancel: cancel}
 	second := &testCandidateSource{name: "second"}
 	set, err := NewRegistrySet(first, second)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := set.Candidates(ctx, "@acme/app"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Candidates error = %v, want context cancellation", err)
 	}
@@ -100,11 +108,15 @@ func TestResolverUsesRegistrySetPriorityAndPersistsRegistryProvenance(t *testing
 		candidate("1.0.0", "1.0.0", "mirror-b", map[string]string{}),
 	}}
 	set, err := NewRegistrySet(preferred, fallback)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	lock, err := (&Resolver{Provider: set}).Resolve(context.Background(), map[string]Requirement{
 		"@acme/app": {Version: "1.0.0"},
 	}, nil)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	module := lock.Modules["@acme/app"]
 	if module.Source.Identity != "mirror-a" || module.Registry != "preferred" {
 		t.Fatalf("resolved provenance = source %q registry %q, want mirror-a/preferred", module.Source.Identity, module.Registry)
@@ -113,7 +125,9 @@ func TestResolverUsesRegistrySetPriorityAndPersistsRegistryProvenance(t *testing
 
 func TestRegistrySetRejectsNilContext(t *testing.T) {
 	set, err := NewRegistrySet(&testCandidateSource{name: "local"})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := set.Candidates(nil, "@acme/app"); err == nil {
 		t.Fatal("nil context must be rejected")
 	}
@@ -123,7 +137,9 @@ func TestRegistrySetCanAddSourcesWhileQueriesUseStableSnapshot(t *testing.T) {
 	first := &testCandidateSource{name: "first", items: []Candidate{candidate("1.0.0", "1.0.0", "first", map[string]string{})}}
 	second := &testCandidateSource{name: "second", items: []Candidate{candidate("1.0.0", "1.0.0", "second", map[string]string{})}}
 	set, err := NewRegistrySet(first)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := set.Candidates(context.Background(), "@acme/app"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +147,9 @@ func TestRegistrySetCanAddSourcesWhileQueriesUseStableSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := set.Candidates(context.Background(), "@acme/app")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[1].Priority != 1 {
 		t.Fatalf("after Add candidates = %#v", got)
 	}

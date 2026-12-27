@@ -1145,7 +1145,7 @@ func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instan
 			}
 			currentLookup, lookupErr := tx.Get(ctx, lookupKey)
 			if lookupErr == nil && string(currentLookup) != indexKey {
-				_, _, pointedTimer, parseErr := storage.ParseWaitDueIndexKey(string(currentLookup))
+				pointedOwner, _, pointedTimer, parseErr := storage.ParseWaitDueIndexKey(string(currentLookup))
 				if parseErr != nil {
 					return fmt.Errorf("decode current wait due lookup %s: %w", lookupKey, parseErr)
 				}

@@ -526,7 +526,6 @@ func putTimer(ctx context.Context, q querier, key string, dueAt time.Time, data 
 	return nil
 }
 
-
 func getTimer(ctx context.Context, q querier, key string) ([]byte, error) {
 	var value []byte
 	err := q.QueryRowContext(ctx, `SELECT value FROM timer_store WHERE key = $1`, key).Scan(&value)

@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2414,7 +2413,7 @@ func (s *ExecutionStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, 
 				return err
 			}
 		}
-		claimed, err := tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
+		claimed, err = tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
 		return err
 	})
 	return claimed, err

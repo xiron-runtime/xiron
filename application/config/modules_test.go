@@ -48,7 +48,9 @@ func TestGlobalConfigRejectsModules(t *testing.T) {
 
 func TestModulesConfigLoadsAndValidatesLocalRegistries(t *testing.T) {
 	cfg, err := loadProjectConfig(t, "xiron.config.yaml", "modules:\n  registries:\n    - name: workspace\n      path: ./registry\n")
-	if err != nil { t.Fatalf("Load failed: %v", err) }
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
 	if got, want := cfg.Modules.Registries[0].Path, filepath.Join(cfg.ProjectDir, "registry"); got != want {
 		t.Fatalf("registry path = %q, want %q", got, want)
 	}

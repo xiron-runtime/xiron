@@ -262,6 +262,10 @@ func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	if len(ready) != 0 {
 		t.Fatalf("deleted execution retained ready dispatch index: %v", ready)
 	}
+	intentKey := mustDispatchIntentKey(t, exec.ID, shared.ID("cap_a"), attempt)
+	if _, err := raw.Get(ctx, intentKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("deleted execution retained dispatch intent %s: %v", intentKey, err)
+	}
 }
 
 func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T) {

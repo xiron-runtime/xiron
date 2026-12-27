@@ -439,6 +439,23 @@ func clearDispatchIntentsInTx(ctx context.Context, tx storage.KV, executionID sh
 // leaving intent records intact. Terminal transitions use it so finished work is
 // no longer discoverable by a batch claim, without invalidating an owner-fenced
 // single-intent operation that raced with the terminal commit.
+func deleteDispatchIntentsForExecutionInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
+	prefix, err := storage.Prefix(dispatchIntentNamespace, string(executionID))
+	if err != nil {
+		return fmt.Errorf("prefix dispatch intents for deleted execution %s: %w", executionID, err)
+	}
+	keys, err := tx.List(ctx, prefix)
+	if err != nil {
+		return fmt.Errorf("list dispatch intents for deleted execution %s: %w", executionID, err)
+	}
+	for _, key := range keys {
+		if err := tx.Delete(ctx, key); err != nil {
+			return fmt.Errorf("delete dispatch intent %s for execution %s: %w", key, executionID, err)
+		}
+	}
+	return nil
+}
+
 func clearDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
 	readyPrefix, err := storage.Prefix(dispatchReadyNamespace, string(executionID))
 	if err != nil {
@@ -494,6 +511,9 @@ func (s *ExecutionStore) Delete(ctx context.Context, executionID shared.ID) erro
 			return err
 		}
 		if err := clearDispatchReadyIndexInTx(ctx, tx, executionID); err != nil {
+			return err
+		}
+		if err := deleteDispatchIntentsForExecutionInTx(ctx, tx, executionID); err != nil {
 			return err
 		}
 		return clearWaitTimersForExecutionInTx(ctx, tx, executionID)

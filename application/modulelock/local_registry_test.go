@@ -133,7 +133,7 @@ func TestLocalRegistryRejectsUnsafeArtifactMetadata(t *testing.T) {
 			replace: func(value string) string { return strings.Replace(value, `,"transport":"stdio-json"`, "", 1) },
 		},
 		{
-			name:    "invalid runtime transport",
+			name: "invalid runtime transport",
 			replace: func(value string) string {
 				return strings.Replace(value, `"transport":"stdio-json"`, `"transport":"custom"`, 1)
 			},

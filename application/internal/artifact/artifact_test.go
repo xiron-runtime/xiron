@@ -834,7 +834,6 @@ func TestExtractTarGzContextWithLimitsHonorsCancellationBeforeWrites(t *testing.
 	}
 }
 
-
 func TestExtractTarGzPreflightRejectsDuplicateAndConflictingPaths(t *testing.T) {
 	tests := []struct {
 		name    string

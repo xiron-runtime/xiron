@@ -167,3 +167,32 @@ func TestResolverTreatsAnyNonYankedMirrorAsAvailable(t *testing.T) {
 		t.Fatalf("unexpected selected source identity %q", got)
 	}
 }
+
+func TestResolverUsesSourcePriorityAndPreservesExplicitOverride(t *testing.T) {
+	lowPriority := candidate("1.0.0", "^1.0.0", "mirror-z", map[string]string{})
+	lowPriority.Priority = 10
+	preferred := candidate("1.0.0", "^1.0.0", "mirror-a", map[string]string{})
+	preferred.Priority = 1
+	catalog := candidateCatalog{"@acme/app": {lowPriority, preferred}}
+	resolver := &Resolver{Provider: catalog}
+
+	lock, err := resolver.Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Source.Identity; got != "mirror-a" {
+		t.Fatalf("selected source = %q, want highest-priority mirror-a", got)
+	}
+
+	lock, err = resolver.Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0", SourceIdentity: "mirror-z"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Source.Identity; got != "mirror-z" {
+		t.Fatalf("source override selected %q, want mirror-z", got)
+	}
+}

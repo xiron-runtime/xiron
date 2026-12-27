@@ -22,8 +22,9 @@ type CandidateProvider interface {
 // Candidate is one immutable Registry/local release. Yanked releases are
 // excluded from ordinary dependency selection.
 type Candidate struct {
-	Module Module
-	Yanked bool
+	Module   Module
+	Yanked   bool
+	Priority int
 }
 
 // Requirement is a user or transitive dependency constraint. SourceIdentity,
@@ -177,7 +178,8 @@ func (r *Resolver) search(
 }
 
 func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error) {
-	byVersion := make(map[string]Candidate, len(candidates))
+	byVersion := make(map[string]Module, len(candidates))
+	result := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		module := candidate.Module
 		if err := ValidateID(id); err != nil {
@@ -189,6 +191,7 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 		}
 		if (module.Source.Type != "github" && module.Source.Type != "local" && module.Source.Type != "oci" && module.Source.Type != "custom") ||
 			strings.TrimSpace(module.Source.Identity) == "" ||
+			strings.ContainsAny(module.Source.Identity, "\\r\\n\\x00") ||
 			!validDigest(module.Archive.SHA256) || !validDigest(module.Manifest.SHA256) ||
 			module.Dependencies == nil || module.Executors == nil || len(module.Executors) == 0 {
 			return nil, fmt.Errorf("%w: incomplete candidate metadata for %s@%s", ErrInvalidLock, id, module.Version)
@@ -215,33 +218,32 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 			}
 		}
 		if previous, ok := byVersion[module.Version]; ok {
-			if previous.Module.Archive.SHA256 != module.Archive.SHA256 ||
-				previous.Module.Manifest.SHA256 != module.Manifest.SHA256 {
+			if previous.Archive.SHA256 != module.Archive.SHA256 ||
+				previous.Manifest.SHA256 != module.Manifest.SHA256 {
 				return nil, fmt.Errorf("%w: %s@%s", ErrIntegrityConflict, id, module.Version)
 			}
-			if !reflect.DeepEqual(previous.Module.Dependencies, module.Dependencies) ||
-				!reflect.DeepEqual(previous.Module.Executors, module.Executors) {
+			if !reflect.DeepEqual(previous.Dependencies, module.Dependencies) ||
+				!reflect.DeepEqual(previous.Executors, module.Executors) {
 				return nil, fmt.Errorf("%w: inconsistent immutable metadata for %s@%s", ErrIntegrityConflict, id, module.Version)
 			}
-			chosen := previous
-			if module.Source.Type < previous.Module.Source.Type ||
-				(module.Source.Type == previous.Module.Source.Type && module.Source.Identity < previous.Module.Source.Identity) {
-				chosen = candidate
-			}
-			chosen.Yanked = previous.Yanked && candidate.Yanked
-			byVersion[module.Version] = chosen
-			continue
+		} else {
+			byVersion[module.Version] = module
 		}
-		byVersion[module.Version] = candidate
-	}
-	result := make([]Candidate, 0, len(byVersion))
-	for _, candidate := range byVersion {
 		result = append(result, candidate)
 	}
 	sort.Slice(result, func(i, j int) bool {
 		left, _ := semver.StrictNewVersion(result[i].Module.Version)
 		right, _ := semver.StrictNewVersion(result[j].Module.Version)
-		return left.GreaterThan(right)
+		if !left.Equal(right) {
+			return left.GreaterThan(right)
+		}
+		if result[i].Priority != result[j].Priority {
+			return result[i].Priority < result[j].Priority
+		}
+		if result[i].Module.Source.Type != result[j].Module.Source.Type {
+			return result[i].Module.Source.Type < result[j].Module.Source.Type
+		}
+		return result[i].Module.Source.Identity < result[j].Module.Source.Identity
 	})
 	return result, nil
 }

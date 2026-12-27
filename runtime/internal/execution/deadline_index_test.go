@@ -231,11 +231,27 @@ func TestExecutionDeadlineDiscoveryPagesPastDuplicateStaleEntries(t *testing.T) 
 	instanceID := shared.ID("inst_deadline_pages")
 	base := time.Date(2033, 4, 5, 6, 7, 8, 0, time.UTC)
 	const count = 300
+	var firstID shared.ID
 	for i := 0; i < count; i++ {
 		due := base.Add(time.Duration(i/3) * time.Second)
 		exec := indexedExecution(t, instanceID, &due)
+		if i == 0 {
+			firstID = exec.ID
+		}
 		if err := s.Add(ctx, exec); err != nil {
 			t.Fatalf("Add execution %d: %v", i, err)
+		}
+	}
+	// Simulate stale duplicate entries left by older writers for one execution.
+	// They must be deduplicated while the cursor continues through later pages.
+	staleBase := base.Add(-time.Hour)
+	for i := 0; i < 260; i++ {
+		key, err := storage.ExecutionDeadlineKey(string(instanceID), staleBase.Add(time.Duration(i)*time.Second), string(firstID))
+		if err != nil {
+			t.Fatalf("stale deadline key %d: %v", i, err)
+		}
+		if err := raw.Put(ctx, key, []byte(firstID)); err != nil {
+			t.Fatalf("write stale deadline key %d: %v", i, err)
 		}
 	}
 	got := mustDueDeadlines(t, s, instanceID, base.Add(time.Hour), 200)

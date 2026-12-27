@@ -1,0 +1,127 @@
+package modulelock
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
+	"github.com/xiron-runtime/xiron/shared/runtimepin"
+)
+
+const (
+	installMaxEntries = 10000
+	installMaxBytes = 2 << 30
+	installMaxFileBytes = 512 << 20
+)
+
+// InstallOptions controls lockfile-first installation of one exact locked Module.
+// ArchivePath must identify the package bytes selected by the lock's source adapter.
+type InstallOptions struct {
+	ArchivePath string
+	CASRoot string
+	InstallRoot string
+}
+
+// InstallLocked verifies and installs exactly the selected lock entry. It never
+// resolves versions or modifies the lockfile. Published packages are immutable;
+// an existing destination is accepted only when its manifest digest matches.
+func InstallLocked(ctx context.Context, lock Lock, moduleID string, options InstallOptions) (string, bool, error) {
+	if ctx == nil { return "", false, errors.New("Module installation context is nil") }
+	if err := ctx.Err(); err != nil { return "", false, err }
+	if err := lock.Validate(); err != nil { return "", false, err }
+	if err := ValidateID(moduleID); err != nil { return "", false, err }
+	module, ok := lock.Modules[moduleID]
+	if !ok { return "", false, fmt.Errorf("%w: Module %s is not locked", ErrInvalidLock, moduleID) }
+	if strings.TrimSpace(options.ArchivePath) == "" || strings.TrimSpace(options.CASRoot) == "" || strings.TrimSpace(options.InstallRoot) == "" {
+		return "", false, errors.New("archive path, CAS root, and install root are required")
+	}
+	cas, err := artifact.NewFileCAS(options.CASRoot)
+	if err != nil { return "", false, err }
+	object, reused, err := cas.EnsureFile(ctx, options.ArchivePath, module.Archive.SHA256)
+	if err != nil { return "", false, fmt.Errorf("verify and cache Module archive: %w", err) }
+	if err := ctx.Err(); err != nil { return "", false, err }
+
+	scope, name, _ := strings.Cut(strings.TrimPrefix(moduleID, "@"), "/")
+	root, err := filepath.Abs(options.InstallRoot)
+	if err != nil { return "", false, err }
+	if err := ensureRealDirectory(root); err != nil { return "", false, err }
+	scopePath := filepath.Join(root, "@"+scope)
+	if err := ensureDirectoryChain(root, scopePath); err != nil { return "", false, err }
+	modulePath := filepath.Join(scopePath, name)
+	if err := ensureDirectoryChain(scopePath, modulePath); err != nil { return "", false, err }
+	versionPath := filepath.Join(modulePath, module.Version)
+
+	guard := filepath.Join(modulePath, ".install-"+module.Version+".guard")
+	pin, err := runtimepin.Acquire(ctx, guard, runtimepin.Exclusive)
+	if err != nil { return "", false, fmt.Errorf("lock Module installation: %w", err) }
+	defer pin.Close()
+
+	if info, statErr := os.Lstat(versionPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock) }
+		manifestPath := filepath.Join(versionPath, LocalManifestFile)
+		manifest, readErr := readBoundedRegularFile(manifestPath, maxLocalManifest)
+		if readErr != nil { return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr) }
+		sum := sha256.Sum256(manifest)
+		if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
+			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
+		}
+		return versionPath, true, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) { return "", false, statErr }
+
+	stage, err := os.MkdirTemp(modulePath, ".install-stage-*")
+	if err != nil { return "", false, err }
+	defer os.RemoveAll(stage)
+	limits := artifact.ArchiveLimits{MaxEntries: installMaxEntries, MaxTotalBytes: installMaxBytes, MaxFileBytes: installMaxFileBytes, MaxPathBytes: 4096, MaxPathDepth: 32}
+	if err := artifact.ExtractTarGzContextWithLimits(ctx, object, stage, limits); err != nil {
+		return "", false, fmt.Errorf("extract locked Module %s@%s: %w", moduleID, module.Version, err)
+	}
+	if err := ctx.Err(); err != nil { return "", false, err }
+	manifestPath := filepath.Join(stage, LocalManifestFile)
+	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
+	if err != nil { return "", false, fmt.Errorf("read extracted Module manifest: %w", err) }
+	sum := sha256.Sum256(manifestBytes)
+	if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
+		return "", false, fmt.Errorf("%w: extracted Module manifest digest differs from lock", artifact.ErrChecksumMismatch)
+	}
+	var identity struct {
+		APIVersion string `json:"apiVersion"`
+		Kind string `json:"kind"`
+		Metadata struct { Name string `json:"name"`; Version string `json:"version"` } `json:"metadata"`
+	}
+	if err := json.Unmarshal(manifestBytes, &identity); err != nil { return "", false, fmt.Errorf("%w: decode extracted manifest: %v", ErrInvalidLock, err) }
+	if identity.APIVersion != "xiron/module/v1" || identity.Kind != "module" || identity.Metadata.Name != moduleID || identity.Metadata.Version != module.Version {
+		return "", false, fmt.Errorf("%w: extracted manifest identity does not match lock entry", ErrInvalidLock)
+	}
+	if err := ctx.Err(); err != nil { return "", false, err }
+	if err := os.Rename(stage, versionPath); err != nil {
+		if info, statErr := os.Lstat(versionPath); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			return "", false, fmt.Errorf("%w: installation destination appeared concurrently", ErrIntegrityConflict)
+		}
+		return "", false, fmt.Errorf("publish installed Module: %w", err)
+	}
+	return versionPath, reused, nil
+}
+
+func ensureRealDirectory(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil { return err }
+	info, err := os.Lstat(path)
+	if err != nil { return err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return fmt.Errorf("%w: directory %s is not a real directory", ErrInvalidLock, path) }
+	return nil
+}
+
+func ensureDirectoryChain(parent, child string) error {
+	if !filepath.IsLocal(filepath.Rel(parent, child)) { return fmt.Errorf("%w: invalid installation path", ErrInvalidLock) }
+	if err := os.Mkdir(child, 0o755); err != nil && !errors.Is(err, os.ErrExist) { return err }
+	info, err := os.Lstat(child)
+	if err != nil { return err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child) }
+	return nil
+}

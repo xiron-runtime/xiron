@@ -1,0 +1,78 @@
+package modulelock
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
+)
+
+func makeInstallFixture(t *testing.T, root, id, version string) (Lock, string) {
+	t.Helper()
+	payload := []byte(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":"@acme/app","version":"1.0.0"},"exports":{"run":{"input":"Input","output":"Output"}},"dependencies":{},"executors":{"core":{"artifacts":{"linux-amd64":{"path":"core","sha256":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"runtime":{"kind":"process","protocol":"xiron/executor/v1","transport":"stdio-json","entrypoint":"core"}}}}`)
+	manifestHash := sha256.Sum256(payload)
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	for name, body := range map[string][]byte{LocalManifestFile: payload, "bin/core": []byte("executor bytes")} {
+		if err := tw.WriteHeader(&tar.Header{Name:name, Mode:0o644, Size:int64(len(body)), Typeflag:tar.TypeReg}); err != nil { t.Fatal(err) }
+		if _, err := tw.Write(body); err != nil { t.Fatal(err) }
+	}
+	if err := tw.Close(); err != nil { t.Fatal(err) }
+	if err := gz.Close(); err != nil { t.Fatal(err) }
+	archivePath := filepath.Join(root, "package.tar.gz")
+	if err := os.WriteFile(archivePath, archive.Bytes(), 0o644); err != nil { t.Fatal(err) }
+	archiveHash := sha256.Sum256(archive.Bytes())
+	lock := New()
+	lock.Modules[id] = Module{Requested:"1.0.0", Version:version, Source:Source{Type:"local",Identity:"local:test/@acme/app@1.0.0"}, Archive:Digest{SHA256:"sha256:"+hex.EncodeToString(archiveHash[:])}, Manifest:Digest{SHA256:"sha256:"+hex.EncodeToString(manifestHash[:])}, Dependencies:map[string]string{}, Executors:map[string]Executor{"core":{Protocol:"xiron/executor/v1",Runtime:"process",Artifacts:map[string]string{"linux-amd64":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}
+	return lock, archivePath
+}
+
+func TestInstallLockedVerifiesCachesAndPublishesExactPackage(t *testing.T) {
+	root := t.TempDir()
+	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
+	options := InstallOptions{ArchivePath:archive,CASRoot:filepath.Join(root,"cas"),InstallRoot:filepath.Join(root,"modules")}
+	path, reused, err := InstallLocked(context.Background(),lock,"@acme/app",options)
+	if err != nil { t.Fatal(err) }
+	if reused { t.Fatal("first install unexpectedly reused CAS object") }
+	for _, name := range []string{LocalManifestFile,"bin/core"} { if _, err := os.Stat(filepath.Join(path,name)); err != nil { t.Fatalf("missing installed file %s: %v",name,err) } }
+	path, reused, err = InstallLocked(context.Background(),lock,"@acme/app",options)
+	if err != nil { t.Fatal(err) }
+	if !reused { t.Fatal("second install should reuse verified CAS object") }
+	if path != filepath.Join(options.InstallRoot,"@acme","app","1.0.0") { t.Fatalf("unexpected install path %s",path) }
+}
+
+func TestInstallLockedRejectsArchiveAndManifestDigestMismatch(t *testing.T) {
+	root := t.TempDir()
+	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
+	options := InstallOptions{ArchivePath:archive,CASRoot:filepath.Join(root,"cas"),InstallRoot:filepath.Join(root,"modules")}
+	lock.Modules["@acme/app"] = func() Module { m:=lock.Modules["@acme/app"]; m.Archive.SHA256="sha256:"+string(bytes.Repeat([]byte("0"),64)); return m }()
+	if _,_,err := InstallLocked(context.Background(),lock,"@acme/app",options); err == nil { t.Fatal("archive digest mismatch accepted") }
+	lock, archive = makeInstallFixture(t, root, "@acme/app", "1.0.0")
+	options.ArchivePath = archive
+	lock.Modules["@acme/app"] = func() Module { m:=lock.Modules["@acme/app"]; m.Manifest.SHA256="sha256:"+string(bytes.Repeat([]byte("0"),64)); return m }()
+	if _,_,err:=InstallLocked(context.Background(),lock,"@acme/app",options); !errors.Is(err,artifact.ErrChecksumMismatch) { t.Fatalf("manifest mismatch error = %v",err) }
+}
+
+func TestInstallLockedRejectsUnsafeInstallRootAndDoesNotPublishOnFailure(t *testing.T) {
+	root:=t.TempDir()
+	lock,archive:=makeInstallFixture(t,root,"@acme/app","1.0.0")
+	real:=filepath.Join(root,"real")
+	if err:=os.Mkdir(real,0o755); err!=nil { t.Fatal(err) }
+	link:=filepath.Join(root,"linked")
+	if err:=os.Symlink(real,link); err!=nil { t.Skipf("symlinks unavailable: %v",err) }
+	options:=InstallOptions{ArchivePath:archive,CASRoot:filepath.Join(root,"cas"),InstallRoot:link}
+	if _,_,err:=InstallLocked(context.Background(),lock,"@acme/app",options); err==nil { t.Fatal("symlink install root accepted") }
+	options.InstallRoot=filepath.Join(root,"safe")
+	lock.Modules["@acme/app"] = func() Module { m:=lock.Modules["@acme/app"]; m.Manifest.SHA256="sha256:"+string(bytes.Repeat([]byte("0"),64)); return m }()
+	if _,_,err:=InstallLocked(context.Background(),lock,"@acme/app",options); err==nil { t.Fatal("invalid manifest unexpectedly installed") }
+	if _,err:=os.Stat(filepath.Join(options.InstallRoot,"@acme","app","1.0.0")); !errors.Is(err,os.ErrNotExist) { t.Fatalf("failed install published destination: %v",err) }
+}

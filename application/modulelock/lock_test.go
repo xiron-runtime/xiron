@@ -16,16 +16,16 @@ const digestB = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 func sampleModule(version, requested string) Module {
 	return Module{
-		Requested: requested,
-		Version:   version,
-		Source: Source{Type: "github", Identity: "acme/module", Repository: "acme/module", Release: "v" + version},
+		Requested:    requested,
+		Version:      version,
+		Source:       Source{Type: "github", Identity: "acme/module", Repository: "acme/module", Release: "v" + version},
 		Archive:      Digest{SHA256: digestA},
 		Manifest:     Digest{SHA256: digestB},
 		Dependencies: map[string]string{},
 		Executors: map[string]Executor{
 			"release-core": {
-				Protocol: "xiron/executor/v1",
-				Runtime: "process",
+				Protocol:  "xiron/executor/v1",
+				Runtime:   "process",
 				Artifacts: map[string]string{"linux-amd64": digestA},
 			},
 		},

@@ -188,10 +188,13 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		exec, err := r.executions.Get(ctx, intent.ExecutionID)
 		if err != nil {
 			r.cfg.Logger.Warn("load execution for dispatch reconciliation", slog.String("execution_id", string(intent.ExecutionID)), slog.String("error", err.Error()))
+			if ctx.Err() != nil {
+				releaseOutstanding(ctx, nil)
+				return ctx.Err()
+			}
 			if releaseErr := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
 				r.cfg.Logger.Error("release dispatch claim after lookup failure", slog.String("execution_id", string(intent.ExecutionID)), slog.String("error", releaseErr.Error()))
 			} else { removeOutstanding(intent) }
-			if ctx.Err() != nil { releaseOutstanding(ctx, nil); return ctx.Err() }
 			continue
 		}
 		if exec.InstanceID != r.cfg.InstanceID {

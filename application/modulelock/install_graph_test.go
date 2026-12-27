@@ -9,7 +9,7 @@ import (
 
 func TestInstallationOrderIsDependencyFirstAndDeterministic(t *testing.T) {
 	lock := New()
-	lock.Modules["@acme/root"] = testLockedModule("1.0.0", map[string]string{"@acme/z":"^1.0.0","@acme/a":"^1.0.0"})
+	lock.Modules["@acme/root"] = testLockedModule("1.0.0", map[string]string{"@acme/z": "^1.0.0", "@acme/a": "^1.0.0"})
 	lock.Modules["@acme/z"] = testLockedModule("1.0.0", nil)
 	lock.Modules["@acme/a"] = testLockedModule("1.0.0", nil)
 	order, err := InstallationOrder(lock)
@@ -24,7 +24,7 @@ func TestInstallationOrderIsDependencyFirstAndDeterministic(t *testing.T) {
 
 func TestInstallLockedGraphResolvesOnlyExactSelectionsInDependencyOrder(t *testing.T) {
 	lock := New()
-	lock.Modules["@acme/root"] = testLockedModule("2.0.0", map[string]string{"@acme/base":"^1.0.0"})
+	lock.Modules["@acme/root"] = testLockedModule("2.0.0", map[string]string{"@acme/base": "^1.0.0"})
 	lock.Modules["@acme/base"] = testLockedModule("1.4.0", nil)
 	var calls []string
 	sentinel := errors.New("offline archive unavailable")
@@ -69,16 +69,16 @@ func testLockedModule(version string, dependencies map[string]string) Module {
 		dependencies = map[string]string{}
 	}
 	return Module{
-		Requested: version,
-		Version: version,
-		Source: Source{Type:"local", Identity:"local:test/module@"+version},
-		Archive: Digest{SHA256:"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-		Manifest: Digest{SHA256:"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+		Requested:    version,
+		Version:      version,
+		Source:       Source{Type: "local", Identity: "local:test/module@" + version},
+		Archive:      Digest{SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Manifest:     Digest{SHA256: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 		Dependencies: dependencies,
 		Executors: map[string]Executor{"core": {
-			Protocol:"xiron/executor/v1",
-			Runtime:"process",
-			Artifacts:map[string]string{"linux-amd64":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+			Protocol:  "xiron/executor/v1",
+			Runtime:   "process",
+			Artifacts: map[string]string{"linux-amd64": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
 		}},
 	}
 }

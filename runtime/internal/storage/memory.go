@@ -148,19 +148,31 @@ func (s *MemoryStore) List(ctx context.Context, prefix string) ([]string, error)
 }
 
 func (s *MemoryStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
-	if err := s.guard(); err != nil { return nil, err }
-	if err := s.gate.BeginRead(); err != nil { return nil, err }
+	if err := s.guard(); err != nil {
+		return nil, err
+	}
+	if err := s.gate.BeginRead(); err != nil {
+		return nil, err
+	}
 	defer s.gate.EndRead()
-	if err := ctx.Err(); err != nil { return nil, err }
-	if limit <= 0 { return []string{}, nil }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	keys := make([]string, 0)
 	for key := range s.data {
-		if strings.HasPrefix(key, prefix) && key > after { keys = append(keys, key) }
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
 	}
 	sort.Strings(keys)
-	if len(keys) > limit { keys = keys[:limit] }
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
 	return keys, nil
 }
 

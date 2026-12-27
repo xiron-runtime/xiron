@@ -767,7 +767,9 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 // or timer replacement cannot turn discovery cleanup into a destructive delete.
 func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
 	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}

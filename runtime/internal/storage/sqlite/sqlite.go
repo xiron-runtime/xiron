@@ -563,7 +563,7 @@ func listAfter(ctx context.Context, q querier, prefix, after string, limit int) 
 		return []string{}, nil
 	}
 	rows, err := q.QueryContext(ctx,
-		"SELECT key FROM kv_store WHERE key LIKE ? ESCAPE '\\' AND key > ? ORDER BY key LIMIT ?",
+		"SELECT key FROM kv_store WHERE key LIKE ? ESCAPE '\' AND key > ? ORDER BY key LIMIT ?",
 		escapeLike(prefix)+"%", after, limit,
 	)
 	if err != nil {

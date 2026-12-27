@@ -406,6 +406,11 @@ func reconcileAdoptedDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, 
 	if execution == nil {
 		return fmt.Errorf("execution is required")
 	}
+	// Rebuild from authoritative intent records rather than trusting either
+	// index: this also removes stale scoped entries left by older recoveries.
+	if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID, execution.InstanceID); err != nil {
+		return err
+	}
 	if execution.InstanceID == "" || execution.IsTerminal() {
 		return nil
 	}

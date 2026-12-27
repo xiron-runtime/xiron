@@ -55,10 +55,10 @@ func TimerPrefixForExecution(executionID string) (string, error) {
 }
 
 const (
-	deadlineNamespace  = "execution_deadlines"
-	waitDueNamespace   = "wait_due"
+	deadlineNamespace    = "execution_deadlines"
+	waitDueNamespace     = "wait_due"
 	waitDueTimeNamespace = "wait_due_time"
-	waitDueLookupSpace = "wait_due_lookup"
+	waitDueLookupSpace   = "wait_due_lookup"
 
 	// A fixed-width UTC timestamp makes lexicographic key order match due-time
 	// order, so discovery can stop at a batch bound instead of scanning the

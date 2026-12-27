@@ -754,7 +754,6 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 			}
 		}
 		return nil
-		return nil
 	})
 }
 

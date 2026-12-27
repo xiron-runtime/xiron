@@ -2257,7 +2257,7 @@ func (s *ExecutionStore) SaveWaitTransition(ctx context.Context, req WaitTransit
 
 		for _, del := range req.Effects.DeleteTimers {
 			if del.Owner != "" {
-				deleted, err := tx.DeleteTimerOwned(ctx, del.Key, del.Owner)
+				deleted, err := tx.DeleteTimerOwnedBefore(ctx, del.Key, del.Owner, time.Now().UTC())
 				if err != nil {
 					return fmt.Errorf("delete owned wait timer %s: %w", del.Key, err)
 				}

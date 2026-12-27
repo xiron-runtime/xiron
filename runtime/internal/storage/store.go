@@ -122,6 +122,9 @@ type TimerTx interface {
 	PutTimer(ctx context.Context, timerKey string, dueAt time.Time, data []byte) error
 	DeleteTimer(ctx context.Context, timerKey string) error
 	DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error)
+	// DeleteTimerOwnedBefore rejects a claimant whose lease has expired, even
+	// when no other worker has reclaimed the timer yet.
+	DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error)
 	ListTimers(ctx context.Context, prefix string) ([]string, error)
 	ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error)
 	RenewTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error)

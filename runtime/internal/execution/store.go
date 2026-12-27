@@ -1743,9 +1743,29 @@ func writeDispatchReadyIndex(ctx context.Context, tx storage.KV, intent *Dispatc
 		if err := tx.Delete(ctx, readyKey); err != nil {
 			return err
 		}
-	}
-	if !intent.ReadyToRun {
-		return nil
+		executionKey, err := storage.Key("executions", string(intent.ExecutionID))
+		if err != nil {
+			return err
+		}
+		executionData, err := tx.Get(ctx, executionKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read execution %s while clearing dispatch index: %w", intent.ExecutionID, err)
+		}
+		execution, err := UnmarshalExecution(executionData)
+		if err != nil {
+			return fmt.Errorf("decode execution %s while clearing dispatch index: %w", intent.ExecutionID, err)
+		}
+		if execution.InstanceID == "" {
+			return nil
+		}
+		instanceKey, err := dispatchReadyInstanceKey(execution.InstanceID, intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+		if err != nil {
+			return err
+		}
+		return tx.Delete(ctx, instanceKey)
 	}
 	// The execution snapshot is the authority for instance ownership. SaveTransition
 	// writes it before intents in the same transaction; Enqueue reads the existing

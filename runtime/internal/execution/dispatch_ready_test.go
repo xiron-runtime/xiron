@@ -604,6 +604,101 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	}
 }
 
+
+func TestClaimReadyDispatchIntentsUsesInstanceScopedIndex(t *testing.T) {
+	ctx := context.Background()
+	base := openTestStore(t)
+	setup := NewExecutionStore(base)
+	for i := 0; i < 300; i++ {
+		id := fmt.Sprintf("exec_000_foreign_%03d", i)
+		intent := dispatchIntentForInstanceID(t, setup, id, "inst_foreign")
+		if err := setup.EnqueueDispatchIntent(ctx, intent); err != nil {
+			t.Fatalf("enqueue foreign intent %d: %v", i, err)
+		}
+	}
+	own := dispatchIntentForInstanceID(t, setup, "exec_999_owned", "inst_owned")
+	if err := setup.EnqueueDispatchIntent(ctx, own); err != nil {
+		t.Fatalf("enqueue owned intent: %v", err)
+	}
+
+	recorder := &listRecordingStore{Store: base}
+	claimStore := NewExecutionStore(recorder)
+	claimed, err := claimStore.ClaimReadyDispatchIntents(ctx, "inst_owned", "instance-worker", time.Minute, 1)
+	if err != nil {
+		t.Fatalf("claim instance-scoped ready intent: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ExecutionID != own.ExecutionID {
+		t.Fatalf("claimed = %+v, want only %s", claimed, own.ExecutionID)
+	}
+	wantPrefix, err := dispatchReadyInstancePrefix("inst_owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.listedPrefixes(); len(got) != 0 {
+		t.Fatalf("claim used unbounded List prefixes: %v", got)
+	}
+	if got := recorder.pageLimits(); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("instance-scoped page limits = %v, want [1]", got)
+	}
+	keys, err := base.List(ctx, wantPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("owned scoped index entries = %d, want 1", len(keys))
+	}
+}
+
+func TestAdoptBackfillsInstanceScopedDispatchReadyIndex(t *testing.T) {
+	ctx := context.Background()
+	base := openTestStore(t)
+	store := NewExecutionStore(base)
+	intent := dispatchIntentForInstance(t, store, "inst_migrated")
+	intentKey, err := dispatchIntentKey(intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+	if err != nil { t.Fatal(err) }
+	legacyKey, err := dispatchReadyKey(intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+	if err != nil { t.Fatal(err) }
+	encoded, err := json.Marshal(intent)
+	if err != nil { t.Fatal(err) }
+	// Simulate a pre-upgrade durable intent that has only the legacy global index.
+	if err := base.Put(ctx, intentKey, encoded); err != nil { t.Fatal(err) }
+	if err := base.Put(ctx, legacyKey, []byte(intentKey)); err != nil { t.Fatal(err) }
+	execution, err := store.Get(ctx, intent.ExecutionID)
+	if err != nil { t.Fatal(err) }
+	if err := store.Adopt(ctx, execution); err != nil {
+		t.Fatalf("adopt legacy execution: %v", err)
+	}
+	prefix, err := dispatchReadyInstancePrefix("inst_migrated")
+	if err != nil { t.Fatal(err) }
+	keys, err := base.List(ctx, prefix)
+	if err != nil { t.Fatal(err) }
+	if len(keys) != 1 {
+		t.Fatalf("backfilled scoped keys = %v, want one", keys)
+	}
+	claimed, err := store.ClaimReadyDispatchIntents(ctx, "inst_migrated", "migration-worker", time.Minute, 1)
+	if err != nil { t.Fatal(err) }
+	if len(claimed) != 1 || claimed[0].ExecutionID != intent.ExecutionID {
+		t.Fatalf("claim after adoption = %+v, want migrated intent", claimed)
+	}
+}
+
+func TestClearDispatchIntentsRemovesInstanceScopedIndex(t *testing.T) {
+	ctx := context.Background()
+	base := openTestStore(t)
+	store := NewExecutionStore(base)
+	intent := dispatchIntentForInstance(t, store, "inst_clear_scoped")
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil { t.Fatal(err) }
+	prefix, err := dispatchReadyInstancePrefix("inst_clear_scoped")
+	if err != nil { t.Fatal(err) }
+	before, err := base.List(ctx, prefix)
+	if err != nil { t.Fatal(err) }
+	if len(before) != 1 { t.Fatalf("scoped keys before clear = %v, want one", before) }
+	if err := store.ClearDispatchIntents(ctx, intent.ExecutionID); err != nil { t.Fatal(err) }
+	after, err := base.List(ctx, prefix)
+	if err != nil { t.Fatal(err) }
+	if len(after) != 0 { t.Fatalf("scoped keys after clear = %v, want none", after) }
+}
+
 func TestClaimReadyDispatchIntentsRejectsEmptyInstanceID(t *testing.T) {
 	listed := false
 	store := &faultStore{list: func(string) ([]string, error) {

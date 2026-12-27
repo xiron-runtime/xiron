@@ -42,17 +42,17 @@ type releaseCall struct {
 type recordingClaimer struct {
 	mu sync.Mutex
 
-	ready      []*executionmodel.DispatchIntent
-	claims     []claimCall
-	releases   []releaseCall
-	operations []string
-	claimErr   error
-	releaseErr error
+	ready           []*executionmodel.DispatchIntent
+	claims          []claimCall
+	releases        []releaseCall
+	operations      []string
+	claimErr        error
+	releaseErr      error
 	releaseFailures int
-	onClaim    func()
-	onRelease  func()
-	log        *operationLog
-	releaseCtx []releaseContext
+	onClaim         func()
+	onRelease       func()
+	log             *operationLog
+	releaseCtx      []releaseContext
 
 	// completeCalls exists only to prove the reconciler never completes an
 	// intent. CompleteDispatchIntent is not part of Claimer, so a reconciler

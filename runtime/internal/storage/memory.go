@@ -532,12 +532,22 @@ func (t memoryTx) List(ctx context.Context, prefix string) ([]string, error) {
 }
 
 func (t memoryTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
-	if err := ctx.Err(); err != nil { return nil, err }
-	if limit <= 0 { return []string{}, nil }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
 	keys := make([]string, 0, limit)
-	for key := range t.store.data { if strings.HasPrefix(key, prefix) && key > after { keys = append(keys, key) } }
+	for key := range t.store.data {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
 	sort.Strings(keys)
-	if len(keys) > limit { keys = keys[:limit] }
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
 	return keys, nil
 }
 
@@ -603,12 +613,22 @@ func (t memoryTimerTx) List(ctx context.Context, prefix string) ([]string, error
 }
 
 func (t memoryTimerTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
-	if err := ctx.Err(); err != nil { return nil, err }
-	if limit <= 0 { return []string{}, nil }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
 	keys := make([]string, 0, limit)
-	for key := range t.store.data { if strings.HasPrefix(key, prefix) && key > after { keys = append(keys, key) } }
+	for key := range t.store.data {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
 	sort.Strings(keys)
-	if len(keys) > limit { keys = keys[:limit] }
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
 	return keys, nil
 }
 

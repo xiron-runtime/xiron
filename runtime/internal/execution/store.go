@@ -438,15 +438,32 @@ func deletePrefixInTx(ctx context.Context, tx storage.KV, prefix, description st
 		} else {
 			var all []string
 			all, err = tx.List(ctx, prefix)
-			if err == nil { for _, key := range all { if key > cursor { keys = append(keys, key); if len(keys) == pageSize { break } } } }
+			if err == nil {
+				for _, key := range all {
+					if key > cursor {
+						keys = append(keys, key)
+						if len(keys) == pageSize {
+							break
+						}
+					}
+				}
+			}
 		}
-		if err != nil { return fmt.Errorf("list %s: %w", description, err) }
-		if len(keys) == 0 { return nil }
+		if err != nil {
+			return fmt.Errorf("list %s: %w", description, err)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
 		for _, key := range keys {
 			cursor = key
-			if err := tx.Delete(ctx, key); err != nil { return fmt.Errorf("delete %s %s: %w", description, key, err) }
+			if err := tx.Delete(ctx, key); err != nil {
+				return fmt.Errorf("delete %s %s: %w", description, key, err)
+			}
 		}
-		if len(keys) < pageSize { return nil }
+		if len(keys) < pageSize {
+			return nil
+		}
 	}
 }
 

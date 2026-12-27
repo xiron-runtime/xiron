@@ -617,10 +617,16 @@ func (t memoryTimerTx) DeleteTimerOwned(ctx context.Context, timerKey string, ow
 }
 
 func (t memoryTimerTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
-	if err := ctx.Err(); err != nil { return false, err }
-	if owner == "" { return false, ErrTimerOwnerEmpty }
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
 	entry, ok := t.store.timers[timerKey]
-	if !ok || entry.Owner != owner || !leaseLive(entry, now) { return false, nil }
+	if !ok || entry.Owner != owner || !leaseLive(entry, now) {
+		return false, nil
+	}
 	delete(t.store.timers, timerKey)
 	return true, nil
 }

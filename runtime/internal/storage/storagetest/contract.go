@@ -818,16 +818,31 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 
 		// Expired owners cannot commit deletes even before another worker
 		// reclaims the timer.
-		if err := store.PutTimer(ctx, "expired-owner", due, []byte("x")); err != nil { t.Fatalf("put expired-owner timer: %v", err) }
-		if ok, err := store.ClaimTimer(ctx, "expired-owner", "w1", time.Hour); err != nil || !ok { t.Fatalf("claim expired-owner timer = %v, %v", ok, err) }
+		if err := store.PutTimer(ctx, "expired-owner", due, []byte("x")); err != nil {
+			t.Fatalf("put expired-owner timer: %v", err)
+		}
+		if ok, err := store.ClaimTimer(ctx, "expired-owner", "w1", time.Hour); err != nil || !ok {
+			t.Fatalf("claim expired-owner timer = %v, %v", ok, err)
+		}
 		err = store.WithTimer(ctx, func(tx storage.TimerTx) error {
 			ok, err := tx.DeleteTimerOwnedBefore(ctx, "expired-owner", "w1", time.Now().UTC().Add(2*time.Hour))
-			if err != nil { return err }; if ok { return fmt.Errorf("expired owner deleted timer") }
-			if _, err := tx.GetTimer(ctx, "expired-owner"); err != nil { return fmt.Errorf("expired timer disappeared: %w", err) }
+			if err != nil {
+				return err
+			}
+			if ok {
+				return fmt.Errorf("expired owner deleted timer")
+			}
+			if _, err := tx.GetTimer(ctx, "expired-owner"); err != nil {
+				return fmt.Errorf("expired timer disappeared: %w", err)
+			}
 			ok, err = tx.DeleteTimerOwnedBefore(ctx, "expired-owner", "w1", time.Now().UTC())
-			if err != nil || !ok { return fmt.Errorf("live owner delete = %v, %v; want true,nil", ok, err) }
+			if err != nil || !ok {
+				return fmt.Errorf("live owner delete = %v, %v; want true,nil", ok, err)
+			}
 			return nil
 		})
-		if err != nil { t.Fatalf("timer tx live-lease fencing: %v", err) }
+		if err != nil {
+			t.Fatalf("timer tx live-lease fencing: %v", err)
+		}
 	})
 }

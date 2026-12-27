@@ -3,13 +3,13 @@ package artifact
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 	"testing"
+	"time"
 )
 
 func TestReferenceCatalogRegisterListRemove(t *testing.T) {

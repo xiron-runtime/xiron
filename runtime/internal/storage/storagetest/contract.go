@@ -579,12 +579,43 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 	t.Run("transactional timer prefix pagination", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()
+		kvPrefix := mustPrefix(t, "timer-tx-page", "items")
+		for _, suffix := range []string{"d", "a", "c", "b"} {
+			if err := store.Put(ctx, kvPrefix+suffix, []byte(suffix)); err != nil {
+				t.Fatalf("put transactional KV %s: %v", suffix, err)
+			}
+		}
 		for _, key := range []string{"timers/page/01", "timers/page/02", "timers/page/03", "timers/page/04", "timers/page/05"} {
 			if err := store.PutTimer(ctx, key, time.Now(), []byte(key)); err != nil {
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
 		err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+			kvLister, ok := tx.(storage.TxPrefixLister)
+			if !ok {
+				t.Fatal("timer transaction does not implement TxPrefixLister")
+				return nil
+			}
+			kvFirst, err := kvLister.ListAfter(ctx, kvPrefix, "", 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{kvPrefix + "a", kvPrefix + "b"}; !reflect.DeepEqual(kvFirst, want) {
+				t.Fatalf("timer transaction KV first page = %v, want %v", kvFirst, want)
+			}
+			kvCursor := kvFirst[len(kvFirst)-1]
+			for _, key := range kvFirst {
+				if err := tx.Delete(ctx, key); err != nil {
+					return err
+				}
+			}
+			kvSecond, err := kvLister.ListAfter(ctx, kvPrefix, kvCursor, 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{kvPrefix + "c", kvPrefix + "d"}; !reflect.DeepEqual(kvSecond, want) {
+				t.Fatalf("timer transaction KV second page = %v, want %v", kvSecond, want)
+			}
 			lister, ok := tx.(storage.TimerPrefixLister)
 			if !ok {
 				t.Fatalf("backend does not implement TimerPrefixLister")

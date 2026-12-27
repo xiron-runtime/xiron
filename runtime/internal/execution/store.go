@@ -241,6 +241,9 @@ func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *E
 			return err
 		}
 		nextRevision = next
+		if execution.IsTerminal() {
+			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+		}
 		return nil
 	})
 	if err != nil {

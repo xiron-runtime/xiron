@@ -122,6 +122,37 @@ func TestSaveClaimedTransitionFencesExactDispatchOwner(t *testing.T) {
 	}
 }
 
+func TestSaveClaimedTerminalTransitionClearsReadyDispatchIndex(t *testing.T) {
+	ctx := context.Background()
+	store, execution, _ := newStoredWaitExecution(t, "cap_a")
+	attemptID, _ := execution.AttemptIdentity()
+	claimed := NewDispatchIntent(execution.ID, shared.ID("cap_a"), attemptID)
+	ready := NewDispatchIntent(execution.ID, shared.ID("cap_b"), shared.NewID("attempt_"))
+	if err := store.EnqueueDispatchIntent(ctx, claimed); err != nil {
+		t.Fatalf("enqueue claimed intent: %v", err)
+	}
+	if err := store.EnqueueDispatchIntent(ctx, ready); err != nil {
+		t.Fatalf("enqueue ready intent: %v", err)
+	}
+	if _, won, err := store.ClaimDispatchIntent(ctx, claimed, "worker-a", time.Minute); err != nil || !won {
+		t.Fatalf("claim dispatch intent: won=%v err=%v", won, err)
+	}
+	makeRunning(t, execution, shared.ID("cap_a"))
+	if !execution.MarkCompleted() {
+		t.Fatal("MarkCompleted returned false")
+	}
+	if err := store.SaveClaimedTransition(ctx, execution, shared.ID("cap_a"), attemptID, "worker-a", "", 0); err != nil {
+		t.Fatalf("SaveClaimedTransition: %v", err)
+	}
+	claimedReady, err := store.ClaimReadyDispatchIntents(ctx, execution.InstanceID, "worker-b", time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents: %v", err)
+	}
+	if len(claimedReady) != 0 {
+		t.Fatalf("terminal execution exposed %d ready dispatch intents: %+v", len(claimedReady), claimedReady)
+	}
+}
+
 func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID shared.ID) string {
 	t.Helper()
 	key, err := dispatchIntentKey(executionID, capabilityID, attemptID)

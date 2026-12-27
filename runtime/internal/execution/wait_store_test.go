@@ -1262,6 +1262,73 @@ func TestSaveTransitionRejectsExpiredOwnerInsideCommitTransaction(t *testing.T) 
 	}
 }
 
+func TestSaveWaitTransitionRejectsExpiredTimerLeaseAtomically(t *testing.T) {
+	ctx := context.Background()
+	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_expired_timer"))
+	key, err := WaitTimerKey(exec.ID, shared.ID("cap_expired_timer"), shared.ID("attempt_expired"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: exec.ID, CapabilityID: shared.ID("cap_expired_timer"), AttemptID: shared.ID("attempt_expired"),
+		InstanceID: exec.InstanceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.PutTimer(ctx, key, dueAt, payload); err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueKey(string(exec.InstanceID), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		if err := tx.Put(ctx, indexKey, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(indexKey))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimWaitTimer(ctx, key, "timer-worker", time.Nanosecond)
+	if err != nil || !claimed {
+		t.Fatalf("ClaimWaitTimer = %v, %v; want true, nil", claimed, err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	if !exec.MarkCompleted() {
+		t.Fatal("MarkCompleted returned false")
+	}
+	_, err = store.SaveWaitTransition(ctx, WaitTransitionRequest{
+		Execution: exec,
+		Effects: WaitEffects{DeleteTimers: []WaitTimerDelete{{Key: key, Owner: "timer-worker", RequireExisting: true}}},
+	})
+	if !errors.Is(err, ErrWaitTimerLeaseLost) {
+		t.Fatalf("SaveWaitTransition error = %v, want ErrWaitTimerLeaseLost", err)
+	}
+	if got := durableRevision(t, store, exec.ID); got != 1 {
+		t.Fatalf("durable revision after expired timer commit = %d, want 1", got)
+	}
+	if got := exec.Revision(); got != 1 {
+		t.Fatalf("in-memory revision after expired timer commit = %d, want 1", got)
+	}
+	if _, err := raw.GetTimer(ctx, key); err != nil {
+		t.Fatalf("expired timer was deleted despite rejected transition: %v", err)
+	}
+	if _, err := raw.Get(ctx, indexKey); err != nil {
+		t.Fatalf("wait due index was deleted despite rejected transition: %v", err)
+	}
+	if reverse, err := raw.Get(ctx, lookupKey); err != nil || string(reverse) != indexKey {
+		t.Fatalf("wait due reverse lookup = %q, %v; want %q", reverse, err, indexKey)
+	}
+}
+
 func TestSaveWaitTransitionRejectsExpiredOwnerInsideCommitTransaction(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()

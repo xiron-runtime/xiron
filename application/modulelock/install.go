@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	installMaxEntries = 10000
-	installMaxBytes = 2 << 30
+	installMaxEntries   = 10000
+	installMaxBytes     = 2 << 30
 	installMaxFileBytes = 512 << 20
 )
 
@@ -26,7 +26,7 @@ const (
 // ArchivePath must identify the package bytes selected by the lock's source adapter.
 type InstallOptions struct {
 	ArchivePath string
-	CASRoot string
+	CASRoot     string
 	InstallRoot string
 }
 
@@ -34,38 +34,62 @@ type InstallOptions struct {
 // resolves versions or modifies the lockfile. Published packages are immutable;
 // an existing destination is accepted only when its manifest digest matches.
 func InstallLocked(ctx context.Context, lock Lock, moduleID string, options InstallOptions) (string, bool, error) {
-	if ctx == nil { return "", false, errors.New("Module installation context is nil") }
-	if err := ctx.Err(); err != nil { return "", false, err }
-	if err := lock.Validate(); err != nil { return "", false, err }
-	if err := ValidateID(moduleID); err != nil { return "", false, err }
+	if ctx == nil {
+		return "", false, errors.New("Module installation context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	if err := lock.Validate(); err != nil {
+		return "", false, err
+	}
+	if err := ValidateID(moduleID); err != nil {
+		return "", false, err
+	}
 	module, ok := lock.Modules[moduleID]
-	if !ok { return "", false, fmt.Errorf("%w: Module %s is not locked", ErrInvalidLock, moduleID) }
+	if !ok {
+		return "", false, fmt.Errorf("%w: Module %s is not locked", ErrInvalidLock, moduleID)
+	}
 	if strings.TrimSpace(options.ArchivePath) == "" || strings.TrimSpace(options.CASRoot) == "" || strings.TrimSpace(options.InstallRoot) == "" {
 		return "", false, errors.New("archive path, CAS root, and install root are required")
 	}
 	cas, err := artifact.NewFileCAS(options.CASRoot)
-	if err != nil { return "", false, err }
+	if err != nil {
+		return "", false, err
+	}
 	object, reused, err := cas.EnsureFile(ctx, options.ArchivePath, module.Archive.SHA256)
 	if err != nil { return "", false, fmt.Errorf("verify and cache Module archive: %w", err) }
-	if err := ctx.Err(); err != nil { return "", false, err }
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 
 	scope, name, _ := strings.Cut(strings.TrimPrefix(moduleID, "@"), "/")
 	root, err := filepath.Abs(options.InstallRoot)
 	if err != nil { return "", false, err }
-	if err := ensureRealDirectory(root); err != nil { return "", false, err }
+	if err := ensureRealDirectory(root); err != nil {
+		return "", false, err
+	}
 	scopePath := filepath.Join(root, "@"+scope)
-	if err := ensureDirectoryChain(root, scopePath); err != nil { return "", false, err }
+	if err := ensureDirectoryChain(root, scopePath); err != nil {
+		return "", false, err
+	}
 	modulePath := filepath.Join(scopePath, name)
-	if err := ensureDirectoryChain(scopePath, modulePath); err != nil { return "", false, err }
+	if err := ensureDirectoryChain(scopePath, modulePath); err != nil {
+		return "", false, err
+	}
 	versionPath := filepath.Join(modulePath, module.Version)
 
 	guard := filepath.Join(modulePath, ".install-"+module.Version+".guard")
 	pin, err := runtimepin.Acquire(ctx, guard, runtimepin.Exclusive)
-	if err != nil { return "", false, fmt.Errorf("lock Module installation: %w", err) }
+	if err != nil {
+		return "", false, fmt.Errorf("lock Module installation: %w", err)
+	}
 	defer pin.Close()
 
 	if info, statErr := os.Lstat(versionPath); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock) }
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock)
+		}
 		manifestPath := filepath.Join(versionPath, LocalManifestFile)
 		manifest, readErr := readBoundedRegularFile(manifestPath, maxLocalManifest)
 		if readErr != nil { return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr) }
@@ -74,7 +98,9 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
 		}
 		return versionPath, true, nil
-	} else if !errors.Is(statErr, os.ErrNotExist) { return "", false, statErr }
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", false, statErr
+	}
 
 	stage, err := os.MkdirTemp(modulePath, ".install-stage-*")
 	if err != nil { return "", false, err }
@@ -148,10 +174,16 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 }
 
 func ensureRealDirectory(path string) error {
-	if err := os.MkdirAll(path, 0o755); err != nil { return err }
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
 	info, err := os.Lstat(path)
-	if err != nil { return err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return fmt.Errorf("%w: directory %s is not a real directory", ErrInvalidLock, path) }
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: directory %s is not a real directory", ErrInvalidLock, path)
+	}
 	return nil
 }
 
@@ -160,9 +192,13 @@ func ensureDirectoryChain(parent, child string) error {
 	if err != nil || !filepath.IsLocal(relative) {
 		return fmt.Errorf("%w: invalid installation path", ErrInvalidLock)
 	}
-	if err := os.Mkdir(child, 0o755); err != nil && !errors.Is(err, os.ErrExist) { return err }
+	if err := os.Mkdir(child, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
 	info, err := os.Lstat(child)
 	if err != nil { return err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child) }
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child)
+	}
 	return nil
 }

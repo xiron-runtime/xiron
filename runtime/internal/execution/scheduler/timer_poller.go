@@ -93,7 +93,6 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	}
 	runtimeOwnerID, revision := s.runtimeOwnerFence()
 	var claimed bool
-	var err error
 	if expectedClaimer, ok := s.waitStore.(interface {
 		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, string, uint64) (bool, error)
 	}); ok {

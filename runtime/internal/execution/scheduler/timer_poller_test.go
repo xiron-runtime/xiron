@@ -1145,7 +1145,6 @@ func TestTwoPollersWithStaleTimerLeaseCommitOneResume(t *testing.T) {
 	}
 }
 
-
 type replacingBeforeClaimWaitStore struct {
 	WaitStore
 	raw         storage.Store

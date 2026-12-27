@@ -178,6 +178,33 @@ func TestExecutionDeadlineDiscoveryIsBoundedAndInstanceScoped(t *testing.T) {
 	}
 }
 
+func TestExecutionDeadlineDiscoveryPagesPastDuplicateStaleEntries(t *testing.T) {
+	ctx := context.Background()
+	raw := openTestStore(t)
+	s := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_deadline_pages")
+	base := time.Date(2033, 4, 5, 6, 7, 8, 0, time.UTC)
+	const count = 300
+	for i := 0; i < count; i++ {
+		due := base.Add(time.Duration(i/3) * time.Second)
+		exec := indexedExecution(t, instanceID, &due)
+		if err := s.Add(ctx, exec); err != nil {
+			t.Fatalf("Add execution %d: %v", i, err)
+		}
+	}
+	got := mustDueDeadlines(t, s, instanceID, base.Add(time.Hour), 200)
+	if len(got) != 200 {
+		t.Fatalf("paged deadline count = %d, want 200", len(got))
+	}
+	seen := make(map[shared.ID]bool, len(got))
+	for _, id := range got {
+		if seen[id] {
+			t.Fatalf("duplicate execution ID %s in paged result", id)
+		}
+		seen[id] = true
+	}
+}
+
 func deadlinePtr(t time.Time) *time.Time {
 	return &t
 }

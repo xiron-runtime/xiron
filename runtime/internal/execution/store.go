@@ -427,6 +427,32 @@ func (s *ExecutionStore) ClearDispatchIntentsFenced(ctx context.Context, executi
 // backend exposes transactional prefix pagination. The cursor advances past
 // each deleted page, so deleting keys cannot make a later page skip entries.
 // Third-party stores retain the List fallback until they implement TxPrefixLister.
+// listStorePrefixAfter uses the optional ordered cursor capability when
+// available. The fallback preserves compatibility with external stores while
+// built-in backends keep prefix scans bounded at the storage layer.
+func listStorePrefixAfter(ctx context.Context, store storage.Store, prefix, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	if lister, ok := store.(storage.PrefixLister); ok {
+		return lister.ListAfter(ctx, prefix, after, limit)
+	}
+	all, err := store.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, limit)
+	for _, key := range all {
+		if key > after {
+			keys = append(keys, key)
+			if len(keys) == limit {
+				break
+			}
+		}
+	}
+	return keys, nil
+}
+
 func deletePrefixInTx(ctx context.Context, tx storage.KV, prefix, description string) error {
 	const pageSize = 128
 	cursor := ""
@@ -694,33 +720,41 @@ func (s *ExecutionStore) DueExecutionDeadlines(ctx context.Context, instanceID s
 	if err != nil {
 		return nil, err
 	}
-	keys, err := s.store.List(ctx, prefix)
-	if err != nil {
-		return nil, fmt.Errorf("list execution deadlines for instance %s: %w", instanceID, err)
-	}
+	const pageSize = 128
+	cursor := ""
 	result := make([]shared.ID, 0, limit)
 	seen := make(map[shared.ID]bool, limit)
-	for _, key := range keys {
-		_, dueAt, rawID, err := storage.ParseExecutionDeadlineKey(key)
+	for {
+		keys, err := listStorePrefixAfter(ctx, s.store, prefix, cursor, pageSize)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("list execution deadlines for instance %s: %w", instanceID, err)
 		}
-		// Keys are ordered by UTC due time, so the first future entry ends the
-		// scan for this instance.
-		if dueAt.After(now) {
-			break
+		if len(keys) == 0 {
+			return result, nil
 		}
-		id := shared.ID(rawID)
-		if seen[id] {
-			continue
+		for _, key := range keys {
+			cursor = key
+			_, dueAt, rawID, err := storage.ParseExecutionDeadlineKey(key)
+			if err != nil {
+				return nil, err
+			}
+			if dueAt.After(now) {
+				return result, nil
+			}
+			id := shared.ID(rawID)
+			if seen[id] {
+				continue
+			}
+			result = append(result, id)
+			seen[id] = true
+			if len(result) >= limit {
+				return result, nil
+			}
 		}
-		result = append(result, id)
-		seen[id] = true
-		if len(result) >= limit {
-			break
+		if len(keys) < pageSize {
+			return result, nil
 		}
 	}
-	return result, nil
 }
 
 // DueWaitTimers returns at most limit due, unleased wait timers ordered by due
@@ -1978,7 +2012,7 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 	if err != nil {
 		return nil, fmt.Errorf("prefix ready dispatch intents: %w", err)
 	}
-	readyKeys, err := s.store.List(ctx, readyPrefix)
+	readyKeys, err := listStorePrefixAfter(ctx, s.store, readyPrefix, "", limit)
 	if err != nil {
 		return nil, fmt.Errorf("list ready dispatch intents: %w", err)
 	}

@@ -1209,6 +1209,7 @@ func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instan
 				return tx.Delete(ctx, indexKey)
 			}); err != nil {
 				return fmt.Errorf("migrate legacy wait due index %s: %w", indexKey, err)
+			}
 		}
 		if len(keys) < pageSize {
 			return nil

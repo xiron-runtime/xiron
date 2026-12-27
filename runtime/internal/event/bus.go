@@ -50,17 +50,19 @@ func (s *subscription) deliver(ctx context.Context, event Event) error {
 }
 
 func (s *subscription) closeLocal() {
-	// Wake blocked deliveries before waiting for their read locks. A publisher
-	// may be waiting on a full bounded channel with a background context; without
-	// this independent signal, Close/Unsubscribe would wait forever for RLock.
-	s.closeOnce.Do(func() { close(s.done) })
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.closed = true
-	close(s.channel)
+	// Serialize the entire close operation, not just the done signal. Concurrent
+	// Bus.Close and Subscription.Close calls must not return before Events closes.
+	s.closeOnce.Do(func() {
+		// Wake blocked deliveries before waiting for their read locks.
+		close(s.done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed {
+			return
+		}
+		s.closed = true
+		close(s.channel)
+	})
 }
 
 type Bus struct {

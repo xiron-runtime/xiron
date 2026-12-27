@@ -31,6 +31,10 @@ type fakeCommit struct {
 	intents []*executionmodel.DispatchIntent
 }
 
+func (c *fakeCommitter) SaveClaimedTransition(context.Context, *executionmodel.Execution, core.ID, core.ID, string, string, uint64) error {
+	return nil
+}
+
 func (c *fakeCommitter) SaveTransition(_ context.Context, execution *executionmodel.Execution, intents []*executionmodel.DispatchIntent, _ string, _ uint64) error {
 	if c.entered != nil {
 		select {
@@ -63,6 +67,10 @@ func (c *fakeCommitter) CompleteDispatchIntent(context.Context, core.ID, core.ID
 }
 
 func (c *fakeCommitter) ClaimFencingByOwner(context.Context, string) error {
+	return nil
+}
+
+func (c *fakeCommitter) RenewDispatchIntent(context.Context, core.ID, core.ID, core.ID, string, time.Duration) error {
 	return nil
 }
 

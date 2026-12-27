@@ -199,7 +199,8 @@ func verifyDispatchClaimTx(ctx context.Context, tx storage.KV, executionID, capa
 	if err := json.Unmarshal(data, &intent); err != nil {
 		return fmt.Errorf("decode dispatch claim %s: %w", intentKey, err)
 	}
-	if intent.Owner != claimOwner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
+	if intent.ExecutionID != executionID || intent.CapabilityID != capabilityID || intent.AttemptID != attemptID ||
+		intent.Owner != claimOwner || intent.LeaseExpiresAt == nil || !intent.LeaseExpiresAt.After(time.Now().UTC()) {
 		return ErrDispatchIntentLeaseLost
 	}
 	return nil
@@ -225,27 +226,12 @@ func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *E
 	if err != nil {
 		return err
 	}
-	intentKey, err := dispatchIntentKey(execution.ID, capabilityID, attemptID)
-	if err != nil {
-		return err
-	}
 	var nextRevision uint64
 	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
 		if ownerRevision != 0 {
 			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, ownerRevision); err != nil {
 				return err
 			}
-		}
-		data, err := tx.Get(ctx, intentKey)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return ErrDispatchIntentLeaseLost
-			}
-			return fmt.Errorf("read dispatch claim %s: %w", intentKey, err)
-		}
-		var intent DispatchIntent
-		if err := json.Unmarshal(data, &intent); err != nil {
-			return fmt.Errorf("decode dispatch claim %s: %w", intentKey, err)
 		}
 		if err := verifyDispatchClaimTx(ctx, tx, execution.ID, capabilityID, attemptID, claimOwner); err != nil {
 			return err

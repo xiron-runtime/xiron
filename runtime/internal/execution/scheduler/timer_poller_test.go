@@ -80,8 +80,8 @@ type fencingCaptureStore struct {
 	deleteOwners []string
 }
 
-func (s *fencingCaptureStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+func (s *fencingCaptureStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -449,7 +449,7 @@ func (s *ownerRecordingStore) DueWaitTimersForInstance(_ context.Context, instan
 	return s.due, nil
 }
 
-func (s *ownerRecordingStore) ClaimWaitTimerFenced(_ context.Context, _, owner string, lease time.Duration, _ string, _ uint64) (bool, error) {
+func (s *ownerRecordingStore) ClaimWaitTimerExpectedFenced(_ context.Context, _, owner string, lease time.Duration, _ []byte, _ time.Time, _ string, _ uint64) (bool, error) {
 	s.owners = append(s.owners, owner)
 	s.leases = append(s.leases, lease)
 	return false, nil
@@ -742,8 +742,8 @@ type retryCaptureStore struct {
 	deleteOwners []string
 }
 
-func (s *retryCaptureStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+func (s *retryCaptureStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -977,7 +977,7 @@ func (s *foreignTimerWaitStore) DueWaitTimersForInstance(context.Context, core.I
 	return []storage.Timer{s.timer}, nil
 }
 
-func (s *foreignTimerWaitStore) ClaimWaitTimerFenced(context.Context, string, string, time.Duration, string, uint64) (bool, error) {
+func (s *foreignTimerWaitStore) ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, time.Time, string, uint64) (bool, error) {
 	s.claimed = true
 	return false, nil
 }
@@ -1019,8 +1019,8 @@ type staleLeaseWaitStore struct {
 	deleteOwners []string
 }
 
-func (s *staleLeaseWaitStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, _ time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, time.Millisecond, runtimeOwnerID, revision)
+func (s *staleLeaseWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, _ time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, time.Millisecond, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -1051,10 +1051,10 @@ type takeoverWaitStore struct {
 	claimed chan string
 }
 
-func (s *takeoverWaitStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
+func (s *takeoverWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+		claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 		if err != nil || claimed {
 			if claimed {
 				select {
@@ -1250,9 +1250,7 @@ func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context
 			return false, err
 		}
 	}
-	claimed, err := s.WaitStore.(interface {
-		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, time.Time, string, uint64) (bool, error)
-	}).ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
+	claimed, err := s.WaitStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	s.claimed = claimed
 	return claimed, err
 }

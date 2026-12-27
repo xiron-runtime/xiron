@@ -581,16 +581,26 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	if err := store.Put(ctx, staleReadyKey, []byte("missing-intent")); err != nil {
 		t.Fatalf("write stale ready key: %v", err)
 	}
-	// Corrupt scoped entries simulate legacy/malformed index state that must be
-	// retired by the instance claimant without scanning the global namespace.
-	for _, candidate := range []*DispatchIntent{orphan, stale} {
-		scopedKey, err := dispatchReadyInstanceKey("inst_test", candidate.ExecutionID, candidate.CapabilityID, candidate.AttemptID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Put(ctx, scopedKey, []byte("stale")); err != nil {
-			t.Fatalf("write stale scoped ready key: %v", err)
-		}
+	// Preserve the orphan's valid index pointer so discovery can remove its
+	// durable intent as well as both ready-index generations. The stale candidate
+	// deliberately has a corrupt pointer and can only be retired itself.
+	orphanKey, err := dispatchIntentKey(orphan.ExecutionID, orphan.CapabilityID, orphan.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanScopedKey, err := dispatchReadyInstanceKey("inst_test", orphan.ExecutionID, orphan.CapabilityID, orphan.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, orphanScopedKey, []byte(orphanKey)); err != nil {
+		t.Fatalf("write orphan scoped ready key: %v", err)
+	}
+	staleScopedKey, err := dispatchReadyInstanceKey("inst_test", stale.ExecutionID, stale.CapabilityID, stale.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, staleScopedKey, []byte("stale")); err != nil {
+		t.Fatalf("write stale scoped ready key: %v", err)
 	}
 
 	claimed, err := s.ClaimReadyDispatchIntents(ctx, "inst_test", "reconciler", time.Minute, 10)

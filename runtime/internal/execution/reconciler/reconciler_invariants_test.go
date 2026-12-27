@@ -134,11 +134,11 @@ func TestReconcileStopsBatchOnForeignExecutionMismatch(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	_, releases, operations, completes := claimer.snapshot()
-	if len(releases) != 0 || completes != 0 {
-		t.Fatalf("release/complete = (%d,%d), want (0,0)", len(releases), completes)
+	if len(releases) != 1 || releases[0].executionID == foreignIntent.ExecutionID || completes != 0 {
+		t.Fatalf("released claims/completes = (%+v,%d), want only the independently verified owned tail released", releases, completes)
 	}
-	if len(operations) != 1 || operations[0] != "claim" {
-		t.Fatalf("operations = %v, want claim only", operations)
+	if len(operations) != 2 || operations[0] != "claim" || operations[1] != "release" {
+		t.Fatalf("operations = %v, want claim followed by owned-tail cleanup", operations)
 	}
 	events, busOperations := bus.snapshot()
 	if len(events) != 0 || len(busOperations) != 0 {

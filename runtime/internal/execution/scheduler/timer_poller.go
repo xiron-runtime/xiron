@@ -277,7 +277,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				)
 			}
 			if errors.Is(commitErr, executionmodel.ErrWaitTimerLeaseLost) {
-				return s.discardClaimedTimer(ctx, timer.Key, owner)
+				// The lease fence rejected this transition. Leave the timer indexed
+				// for a new claimant; owner-only cleanup could delete an expired claim.
+				return nil
 			}
 			return fmt.Errorf("commit due wait timer %s: %w", timer.Key, commitErr)
 		}

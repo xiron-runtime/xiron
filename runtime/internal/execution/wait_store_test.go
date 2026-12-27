@@ -979,6 +979,60 @@ func TestDueWaitTimersDanglingCleanupPreservesReassignedLookup(t *testing.T) {
 	}
 }
 
+func TestWaitDueIndexHelpersRejectCrossTimerLookup(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	timerA, _ := storage.TimerKey("exec_a", "cap_a", "attempt_a")
+	timerB, _ := storage.TimerKey("exec_b", "cap_b", "attempt_b")
+	indexB, _ := storage.WaitDueKey("inst_a", timerB)
+	lookupA, _ := storage.WaitDueLookupKey(timerA)
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		if err := tx.Put(ctx, indexB, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupA, []byte(indexB))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		return deleteWaitDueIndexInTx(ctx, tx, timerA)
+	}); err == nil {
+		t.Fatal("delete accepted a reverse lookup to another timer")
+	}
+	if _, err := raw.Get(ctx, indexB); err != nil {
+		t.Fatalf("cross-owned index was deleted: %v", err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		return putWaitDueIndexInTx(ctx, tx, "inst_new", timerA, time.Now().UTC())
+	}); err == nil {
+		t.Fatal("replacement accepted a reverse lookup to another timer")
+	}
+	if _, err := raw.Get(ctx, indexB); err != nil {
+		t.Fatalf("replacement deleted cross-owned index: %v", err)
+	}
+	if got, err := raw.Get(ctx, lookupA); err != nil || string(got) != indexB {
+		t.Fatalf("corrupt lookup changed: %q, %v", got, err)
+	}
+}
+
+func TestWaitDueIndexDeleteRejectsMalformedReverseLookup(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	timerKey, _ := storage.TimerKey("exec_a", "cap_a", "attempt_a")
+	lookupKey, _ := storage.WaitDueLookupKey(timerKey)
+	if err := raw.Put(ctx, lookupKey, []byte("not/a/wait_due_key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		return deleteWaitDueIndexInTx(ctx, tx, timerKey)
+	}); err == nil {
+		t.Fatal("delete accepted malformed reverse lookup")
+	}
+	if got, err := raw.Get(ctx, lookupKey); err != nil || string(got) != "not/a/wait_due_key" {
+		t.Fatalf("malformed lookup was changed: %q, %v", got, err)
+	}
+}
+
 func TestWaitKeysAndPayloadEncodeDecode(t *testing.T) {
 	key, err := WaitTimerKey("exec_1", "cap_1", "attempt_1")
 	if err != nil || key != "timers/exec_1/cap_1/attempt_1" {

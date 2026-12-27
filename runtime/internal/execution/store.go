@@ -1836,6 +1836,13 @@ func putWaitDueIndexInTx(ctx context.Context, tx storage.KV, instanceID shared.I
 	previous, err := tx.Get(ctx, lookupKey)
 	if err == nil {
 		if string(previous) != indexKey {
+			_, previousTimerKey, parseErr := storage.ParseWaitDueKey(string(previous))
+			if parseErr != nil {
+				return fmt.Errorf("decode previous wait due index %s: %w", previous, parseErr)
+			}
+			if previousTimerKey != timerKey {
+				return fmt.Errorf("wait due lookup %s points to timer %s, not %s", lookupKey, previousTimerKey, timerKey)
+			}
 			if err := tx.Delete(ctx, string(previous)); err != nil {
 				return fmt.Errorf("remove previous wait due index %s: %w", previous, err)
 			}
@@ -1866,8 +1873,12 @@ func deleteWaitDueIndexInTx(ctx context.Context, tx storage.KV, timerKey string)
 	if err != nil {
 		return fmt.Errorf("read wait due lookup %s: %w", lookupKey, err)
 	}
-	if _, _, err := storage.ParseWaitDueKey(string(indexKey)); err != nil {
+	_, indexedTimerKey, err := storage.ParseWaitDueKey(string(indexKey))
+	if err != nil {
 		return fmt.Errorf("decode wait due lookup %s: %w", lookupKey, err)
+	}
+	if indexedTimerKey != timerKey {
+		return fmt.Errorf("wait due lookup %s points to timer %s, not %s", lookupKey, indexedTimerKey, timerKey)
 	}
 	if err := tx.Delete(ctx, string(indexKey)); err != nil {
 		return fmt.Errorf("remove wait due index %s: %w", indexKey, err)

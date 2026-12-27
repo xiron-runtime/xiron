@@ -39,10 +39,20 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	root := filepath.Join(s.root, "sha256")
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	storeInfo, err := os.Lstat(s.root)
+	if errors.Is(err, os.ErrNotExist) {
+		return []ObjectInfo{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect CAS root: %w", err)
+	}
+	if storeInfo.Mode()&os.ModeSymlink != 0 || !storeInfo.IsDir() {
+		return nil, fmt.Errorf("%w: CAS root is not a real directory", ErrManifestInvalid)
+	}
+	root := filepath.Join(s.root, "sha256")
 	rootInfo, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil

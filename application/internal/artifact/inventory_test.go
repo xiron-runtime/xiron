@@ -78,3 +78,21 @@ func TestFileCASInventoryRejectsSymlinkObjectNamespace(t *testing.T) {
 		t.Fatalf("Inventory through symlink namespace error = %v, want ErrManifestInvalid", err)
 	}
 }
+
+func TestFileCASInventoryRejectsSymlinkStoreRoot(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "sha256"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "cas-link")
+	if err := os.Symlink(outside, root); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cas, err := NewFileCAS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cas.Inventory(context.Background()); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("Inventory through symlink store root error = %v, want ErrManifestInvalid", err)
+	}
+}

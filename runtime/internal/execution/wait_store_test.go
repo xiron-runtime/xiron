@@ -438,8 +438,8 @@ func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T
 	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: []WaitTimerWrite{writeA, writeB}}}); err != nil {
 		t.Fatalf("persist wait timers: %v", err)
 	}
-	if err := exec.MarkCancelled(errors.New("test terminal cleanup")); err != nil {
-		t.Fatalf("MarkCancelled: %v", err)
+	if !exec.MarkCancelled(errors.New("test terminal cleanup")) {
+		t.Fatal("MarkCancelled returned false")
 	}
 	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec}); err != nil {
 		t.Fatalf("persist terminal transition: %v", err)

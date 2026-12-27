@@ -22,8 +22,8 @@ type CandidateProvider interface {
 // Candidate is one immutable Registry/local release. Yanked releases are
 // excluded from ordinary dependency selection.
 type Candidate struct {
-	Module   Module
-	Yanked   bool
+	Module Module
+	Yanked bool
 	// Priority follows configured source order; lower values are preferred.
 	Priority int
 }

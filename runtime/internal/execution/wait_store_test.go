@@ -153,6 +153,41 @@ func TestSaveClaimedTerminalTransitionClearsReadyDispatchIndex(t *testing.T) {
 	}
 }
 
+// TestSaveTerminalExecutionClearsReadyDispatchIndex covers callers that persist
+// terminal snapshots through the generic repository Save method rather than a
+// composite scheduler transition. The ready index must have the same terminal
+// execution invariant regardless of which durable write API is used.
+func TestSaveTerminalExecutionClearsReadyDispatchIndex(t *testing.T) {
+	ctx := context.Background()
+	store, execution, _ := newStoredWaitExecution(t, "cap_a")
+	attemptID, _ := execution.AttemptIdentity()
+	claimed := NewDispatchIntent(execution.ID, shared.ID("cap_a"), attemptID)
+	ready := NewDispatchIntent(execution.ID, shared.ID("cap_b"), shared.NewID("attempt_"))
+	if err := store.EnqueueDispatchIntent(ctx, claimed); err != nil {
+		t.Fatalf("enqueue claimed intent: %v", err)
+	}
+	if err := store.EnqueueDispatchIntent(ctx, ready); err != nil {
+		t.Fatalf("enqueue ready intent: %v", err)
+	}
+	makeRunning(t, execution, shared.ID("cap_a"))
+	if !execution.MarkCompleted() {
+		t.Fatal("MarkCompleted returned false")
+	}
+	if err := store.Save(ctx, execution); err != nil {
+		t.Fatalf("Save terminal execution: %v", err)
+	}
+	claimedReady, err := store.ClaimReadyDispatchIntents(ctx, execution.InstanceID, "worker-b", time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents: %v", err)
+	}
+	if len(claimedReady) != 0 {
+		t.Fatalf("terminal execution exposed %d ready dispatch intents: %+v", len(claimedReady), claimedReady)
+	}
+	if _, err := store.store.Get(ctx, mustDispatchIntentKey(t, execution.ID, shared.ID("cap_b"), ready.AttemptID)); err != nil {
+		t.Fatalf("terminal cleanup deleted the retained intent record: %v", err)
+	}
+}
+
 func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID shared.ID) string {
 	t.Helper()
 	key, err := dispatchIntentKey(executionID, capabilityID, attemptID)

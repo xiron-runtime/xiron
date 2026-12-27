@@ -167,6 +167,9 @@ func (s *ExecutionStore) Save(ctx context.Context, execution *Execution) error {
 			return err
 		}
 		nextRevision = next
+		if execution.IsTerminal() {
+			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+		}
 		return nil
 	})
 	if err != nil {

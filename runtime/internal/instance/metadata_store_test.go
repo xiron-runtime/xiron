@@ -60,6 +60,10 @@ func (f *metadataFaultStore) DeleteTimerOwned(context.Context, string, string) (
 
 func (f *metadataFaultStore) ListTimers(context.Context, string) ([]string, error) { return nil, nil }
 
+func (f *metadataFaultStore) ClaimTimerExpected(context.Context, string, string, time.Duration, time.Time, []byte) (bool, error) {
+	return false, nil
+}
+
 func (f *metadataFaultStore) ClaimTimer(context.Context, string, string, time.Duration) (bool, error) {
 	return false, nil
 }

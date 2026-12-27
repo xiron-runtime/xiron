@@ -1663,3 +1663,57 @@ func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
 		t.Fatalf("limited due timers = %+v, want earliest timer %s", got, earlyKey)
 	}
 }
+
+
+func TestDueWaitTimersPreservesDuplicateWhenReverseTargetIsMalformed(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_duplicate_malformed")
+	timerKey, err := storage.TimerKey("exec_duplicate_malformed", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_duplicate_malformed", CapabilityID: "cap_a", AttemptID: "attempt_a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
+		t.Fatal(err)
+	}
+	staleIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetIndex, err := storage.WaitDueKey("inst_duplicate_target", timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		if err := tx.Put(ctx, staleIndex, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, targetIndex, []byte("not-a-timestamp")); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(targetIndex))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10); err == nil {
+		t.Fatal("malformed reverse target was treated as authoritative")
+	}
+	if _, err := raw.Get(ctx, staleIndex); err != nil {
+		t.Fatalf("stale index was deleted despite malformed target: %v", err)
+	}
+	if value, err := raw.Get(ctx, lookupKey); err != nil || string(value) != targetIndex {
+		t.Fatalf("malformed reverse pointer was modified: %q, %v", value, err)
+	}
+}

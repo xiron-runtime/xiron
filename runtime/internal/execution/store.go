@@ -909,10 +909,25 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 			if pointedTimer != timerKey {
 				return fmt.Errorf("wait due lookup %s points to timer %s, not %s", lookupKey, pointedTimer, timerKey)
 			}
-			// A live reverse target is authoritative. Remove this duplicate
-			// index, but retain the target and its lookup unchanged.
-			_, targetErr := tx.Get(ctx, string(currentLookup))
+			// A reverse pointer is authoritative only when its target is a
+			// canonical index for this timer, owned by the timer's stamped
+			// instance (when present), and contains a valid due timestamp.
+			targetValue, targetErr := tx.Get(ctx, string(currentLookup))
 			if targetErr == nil {
+				targetOwner, targetTimer, parseErr := storage.ParseWaitDueKey(string(currentLookup))
+				if parseErr != nil || targetTimer != timerKey {
+					return fmt.Errorf("wait due lookup %s has an invalid target identity", lookupKey)
+				}
+				targetCanonical, keyErr := storage.WaitDueKey(targetOwner, targetTimer)
+				if keyErr != nil || targetCanonical != string(currentLookup) {
+					return fmt.Errorf("wait due lookup %s has a non-canonical target", lookupKey)
+				}
+				if payload.InstanceID != "" && targetOwner != string(payload.InstanceID) {
+					return fmt.Errorf("wait due lookup %s targets instance %s, timer belongs to %s", lookupKey, targetOwner, payload.InstanceID)
+				}
+				if _, parseErr := time.Parse(time.RFC3339Nano, string(targetValue)); parseErr != nil {
+					return fmt.Errorf("decode wait due lookup target %s timestamp: %w", currentLookup, parseErr)
+				}
 				if err := tx.Delete(ctx, indexKey); err != nil {
 					return fmt.Errorf("remove duplicate wait due index %s: %w", indexKey, err)
 				}

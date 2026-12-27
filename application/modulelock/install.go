@@ -58,14 +58,18 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		return "", false, err
 	}
 	object, reused, err := cas.EnsureFile(ctx, options.ArchivePath, module.Archive.SHA256)
-	if err != nil { return "", false, fmt.Errorf("verify and cache Module archive: %w", err) }
+	if err != nil {
+		return "", false, fmt.Errorf("verify and cache Module archive: %w", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
 
 	scope, name, _ := strings.Cut(strings.TrimPrefix(moduleID, "@"), "/")
 	root, err := filepath.Abs(options.InstallRoot)
-	if err != nil { return "", false, err }
+	if err != nil {
+		return "", false, err
+	}
 	if err := ensureRealDirectory(root); err != nil {
 		return "", false, err
 	}
@@ -92,7 +96,9 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		}
 		manifestPath := filepath.Join(versionPath, LocalManifestFile)
 		manifest, readErr := readBoundedRegularFile(manifestPath, maxLocalManifest)
-		if readErr != nil { return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr) }
+		if readErr != nil {
+			return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr)
+	}
 		sum := sha256.Sum256(manifest)
 		if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
 			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
@@ -109,10 +115,14 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err := artifact.ExtractTarGzContextWithLimits(ctx, object, stage, limits); err != nil {
 		return "", false, fmt.Errorf("extract locked Module %s@%s: %w", moduleID, module.Version, err)
 	}
-	if err := ctx.Err(); err != nil { return "", false, err }
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	manifestPath := filepath.Join(stage, LocalManifestFile)
 	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
-	if err != nil { return "", false, fmt.Errorf("read extracted Module manifest: %w", err) }
+	if err != nil {
+		return "", false, fmt.Errorf("read extracted Module manifest: %w", err)
+	}
 	sum := sha256.Sum256(manifestBytes)
 	if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
 		return "", false, fmt.Errorf("%w: extracted Module manifest digest differs from lock", artifact.ErrChecksumMismatch)
@@ -196,7 +206,9 @@ func ensureDirectoryChain(parent, child string) error {
 		return err
 	}
 	info, err := os.Lstat(child)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child)
 	}

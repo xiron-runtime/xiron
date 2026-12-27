@@ -1011,16 +1011,19 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 			continue
 		}
 		result = append(result, storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: data})
-		if len(result) >= limit {
-			break
-		}
 	}
+	// The index key is ordered by instance and timer identity, not due time.
+	// Scan every candidate before applying the limit so callers receive the
+	// globally earliest due timers rather than an arbitrary key-ordered subset.
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].DueAt.Equal(result[j].DueAt) {
 			return result[i].Key < result[j].Key
 		}
 		return result[i].DueAt.Before(result[j].DueAt)
 	})
+	if len(result) > limit {
+		result = result[:limit]
+	}
 	return result, nil
 }
 

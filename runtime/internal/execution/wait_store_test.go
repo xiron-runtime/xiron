@@ -1612,3 +1612,56 @@ func TestDueWaitTimersRepairsDanglingReverseTargetFromLiveIndex(t *testing.T) {
 		t.Fatalf("dangling lookup not repaired: %q, %v; want %q", reverse, err, liveIndex)
 	}
 }
+
+
+func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_due_order")
+	now := time.Now().UTC()
+	// The timer key for exec_a sorts before exec_z, but exec_z is due first.
+	// A limit of one must select by due time, not by index-key order.
+	lateKey, err := storage.TimerKey("exec_a", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlyKey, err := storage.TimerKey("exec_z", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateDue := now.Add(-time.Minute)
+	earlyDue := now.Add(-time.Hour)
+	for _, item := range []struct {
+		key   string
+		dueAt time.Time
+		exec  string
+	}{
+		{key: lateKey, dueAt: lateDue, exec: "exec_a"},
+		{key: earlyKey, dueAt: earlyDue, exec: "exec_z"},
+	} {
+		payload, err := EncodeWaitTimer(WaitTimerPayload{
+			ExecutionID: item.exec, CapabilityID: "cap_a", AttemptID: "attempt_a", InstanceID: instanceID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := raw.PutTimer(ctx, item.key, item.dueAt, payload); err != nil {
+			t.Fatal(err)
+		}
+		indexKey, err := storage.WaitDueKey(string(instanceID), item.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := raw.Put(ctx, indexKey, []byte(item.dueAt.Format(time.RFC3339Nano))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, instanceID, now, 1)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != earlyKey {
+		t.Fatalf("limited due timers = %+v, want earliest timer %s", got, earlyKey)
+	}
+}

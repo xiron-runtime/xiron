@@ -53,6 +53,43 @@ func NewLocalRegistry(name, root string) (*LocalRegistry, error) {
 	return &LocalRegistry{name: name, root: abs}, nil
 }
 
+// ArchivePath returns the package archive for the exact release recorded in
+// module. It checks registry provenance and revalidates the archive digest so
+// callers cannot accidentally install a different version from the same root.
+func (r *LocalRegistry) ArchivePath(ctx context.Context, id string, module Module) (string, error) {
+	if ctx == nil {
+		return "", errors.New("local Module registry context is nil")
+	}
+	if r == nil || r.root == "" {
+		return "", errors.New("local Module registry is not initialized")
+	}
+	if err := ValidateID(id); err != nil {
+		return "", err
+	}
+	expectedIdentity := "local:" + r.name + "/" + id + "@" + module.Version
+	if module.Source.Type != "local" || module.Source.Identity != expectedIdentity {
+		return "", fmt.Errorf("%w: Module %s@%s does not belong to local registry %q", ErrInvalidLock, id, module.Version, r.name)
+	}
+	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
+	releaseDir := filepath.Join(r.root, "@"+scope, name, module.Version)
+	info, err := os.Lstat(releaseDir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", fmt.Errorf("unsafe local Module release directory %s", releaseDir)
+	}
+	archivePath := filepath.Join(releaseDir, localArchiveFile(name))
+	digest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
+	if err != nil {
+		return "", err
+	}
+	if "sha256:"+digest != module.Archive.SHA256 {
+		return "", fmt.Errorf("%w: local Module archive %s@%s changed since lock resolution", ErrIntegrityConflict, id, module.Version)
+	}
+	return archivePath, nil
+}
+
 func (r *LocalRegistry) Name() string {
 	if r == nil {
 		return ""

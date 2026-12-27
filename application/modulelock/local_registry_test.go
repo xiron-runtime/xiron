@@ -165,3 +165,35 @@ func TestLocalRegistryRejectsUnsafeArtifactMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalRegistryArchivePathRequiresLockedProvenanceAndDigest(t *testing.T) {
+	root := t.TempDir()
+	writeLocalModule(t, root, "@acme/app", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := registry.Candidates(context.Background(), "@acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := candidates[0].Module
+	path, err := registry.ArchivePath(context.Background(), "@acme/app", module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	module.Source.Identity = "local:other/@acme/app@1.0.0"
+	if _, err := registry.ArchivePath(context.Background(), "@acme/app", module); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("foreign source error = %v", err)
+	}
+	module = candidates[0].Module
+	if err := os.WriteFile(path, []byte("changed archive"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.ArchivePath(context.Background(), "@acme/app", module); !errors.Is(err, ErrIntegrityConflict) {
+		t.Fatalf("changed archive error = %v", err)
+	}
+}

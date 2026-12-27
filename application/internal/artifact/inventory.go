@@ -111,7 +111,7 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	return result, nil
 }
 
- 
+
 // digestRegularFileContext hashes the enumerated object without following a
 // path that was replaced by a symlink between ReadDir and Open.
 func digestRegularFileContext(ctx context.Context, path string, enumerated os.FileInfo) (string, error) {

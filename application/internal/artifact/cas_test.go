@@ -219,3 +219,29 @@ func TestFileCASRejectsWrongDigestAndSymlinkSource(t *testing.T) {
 		t.Fatalf("symlink source error = %v, want ErrManifestInvalid", err)
 	}
 }
+
+
+func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "object")
+	target := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(path, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("external secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := digestRegularFileContext(context.Background(), path, observed); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("digest replaced object error = %v, want ErrManifestInvalid", err)
+	}
+}

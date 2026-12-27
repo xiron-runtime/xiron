@@ -61,7 +61,7 @@ func (s *FileCAS) Lookup(ctx context.Context, digest string) (string, bool, erro
 		}
 		return "", false, fmt.Errorf("%w: CAS object %s was not a regular file", ErrChecksumMismatch, digest)
 	}
-	actual, err := DigestFileContext(ctx, object)
+	actual, err := digestRegularFileContext(ctx, object, info)
 	if err != nil {
 		return "", false, fmt.Errorf("verify CAS object %s: %w", digest, err)
 	}
@@ -86,7 +86,7 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 	if sourceInfo.Mode()&os.ModeSymlink != 0 || !sourceInfo.Mode().IsRegular() {
 		return "", false, fmt.Errorf("%w: CAS source %q is not a regular file", ErrManifestInvalid, source)
 	}
-	digest, err := DigestFileContext(ctx, source)
+	digest, err := digestRegularFileContext(ctx, source, sourceInfo)
 	if err != nil {
 		return "", false, fmt.Errorf("hash CAS source: %w", err)
 	}
@@ -108,7 +108,7 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 	object := s.objectPath(hexDigest)
 	if info, statErr := os.Lstat(object); statErr == nil {
 		if info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
-			actual, hashErr := DigestFileContext(ctx, object)
+			actual, hashErr := digestRegularFileContext(ctx, object, info)
 			if hashErr == nil && actual == digest {
 				return object, true, nil
 			}

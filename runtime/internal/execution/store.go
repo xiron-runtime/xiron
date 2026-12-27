@@ -1086,11 +1086,34 @@ func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instan
 	if err != nil {
 		return err
 	}
-	keys, err := s.store.List(ctx, prefix)
-	if err != nil {
-		return fmt.Errorf("list legacy wait due indexes for instance %s: %w", instanceID, err)
-	}
-	for _, indexKey := range keys {
+	const pageSize = 128
+	cursor := ""
+	for {
+		var keys []string
+		if lister, ok := s.store.(storage.PrefixLister); ok {
+			keys, err = lister.ListAfter(ctx, prefix, cursor, pageSize)
+		} else {
+			var all []string
+			all, err = s.store.List(ctx, prefix)
+			if err == nil {
+				for _, key := range all {
+					if key > cursor {
+						keys = append(keys, key)
+						if len(keys) == pageSize {
+							break
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("list legacy wait due indexes for instance %s: %w", instanceID, err)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		for _, indexKey := range keys {
+			cursor = indexKey
 		owner, timerKey, err := storage.ParseWaitDueKey(indexKey)
 		if err != nil {
 			return err
@@ -1187,8 +1210,10 @@ func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instan
 		}); err != nil {
 			return fmt.Errorf("migrate legacy wait due index %s: %w", indexKey, err)
 		}
+		if len(keys) < pageSize {
+			return nil
+		}
 	}
-	return nil
 }
 
 // WaitTimerKeys returns the wait timer keys in one execution, optionally

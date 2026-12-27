@@ -161,14 +161,17 @@ func (s *ExecutionStore) Save(ctx context.Context, execution *Execution) error {
 	}
 
 	var nextRevision uint64
-	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
 		next, err := writeExecutionRevision(ctx, tx, key, execution)
 		if err != nil {
 			return err
 		}
 		nextRevision = next
 		if execution.IsTerminal() {
-			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID); err != nil {
+				return err
+			}
+			return clearWaitTimersForExecutionInTx(ctx, tx, execution.ID)
 		}
 		return nil
 	})
@@ -230,7 +233,7 @@ func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *E
 		return err
 	}
 	var nextRevision uint64
-	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
 		if ownerRevision != 0 {
 			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, ownerRevision); err != nil {
 				return err
@@ -297,7 +300,7 @@ func (s *ExecutionStore) SaveTransition(ctx context.Context, execution *Executio
 	var nextRevision uint64
 	createdAt := time.Now().UTC()
 
-	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
 		// Fence inside the same transaction as the execution snapshot and
 		// dispatch intents. A separate preflight check would leave a takeover
 		// race between ClaimFencing and this transaction.

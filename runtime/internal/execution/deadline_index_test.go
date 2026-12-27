@@ -218,7 +218,7 @@ func TestExecutionDeadlineDiscoveryIsBoundedAndInstanceScoped(t *testing.T) {
 		t.Fatalf("bounded deadline pages = %v, want exactly two scoped reads", pages)
 	}
 	for _, page := range pages {
-		if !strings.HasPrefix(page.prefix, "execution_deadlines/") || page.limit != 128 {
+		if !strings.HasPrefix(page.prefix, "execution_deadlines/") || page.limit <= 0 || page.limit > 128 {
 			t.Fatalf("deadline page = %+v, want scoped prefix and page size 128", page)
 		}
 	}

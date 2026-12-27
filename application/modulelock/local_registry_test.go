@@ -121,20 +121,22 @@ func TestLocalRegistryRejectsUnsafeArtifactMetadata(t *testing.T) {
 		replace func(string) string
 	}{
 		{
-			name: "path traversal",
+			name:    "path traversal",
 			replace: func(value string) string { return strings.Replace(value, `"path":"core"`, `"path":"../outside"`, 1) },
 		},
 		{
-			name: "absolute path",
+			name:    "absolute path",
 			replace: func(value string) string { return strings.Replace(value, `"path":"core"`, `"path":"/outside"`, 1) },
 		},
 		{
-			name: "missing runtime transport",
+			name:    "missing runtime transport",
 			replace: func(value string) string { return strings.Replace(value, `,"transport":"stdio-json"`, "", 1) },
 		},
 		{
-			name: "invalid runtime transport",
-			replace: func(value string) string { return strings.Replace(value, `"transport":"stdio-json"`, `"transport":"custom"`, 1) },
+			name:    "invalid runtime transport",
+			replace: func(value string) string {
+				return strings.Replace(value, `"transport":"stdio-json"`, `"transport":"custom"`, 1)
+			},
 		},
 	}
 	for _, test := range tests {
@@ -143,12 +145,20 @@ func TestLocalRegistryRejectsUnsafeArtifactMetadata(t *testing.T) {
 			dir := writeLocalModule(t, root, "@acme/app", "1.0.0")
 			path := filepath.Join(dir, LocalManifestFile)
 			data, err := os.ReadFile(path)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			updated := test.replace(string(data))
-			if updated == string(data) { t.Fatal("test mutation did not change manifest") }
-			if err := os.WriteFile(path, []byte(updated), 0o644); err != nil { t.Fatal(err) }
+			if updated == string(data) {
+				t.Fatal("test mutation did not change manifest")
+			}
+			if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			registry, err := NewLocalRegistry("workspace", root)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := registry.Candidates(context.Background(), "@acme/app"); err == nil {
 				t.Fatal("invalid artifact/runtime metadata was accepted")
 			}

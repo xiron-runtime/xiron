@@ -631,6 +631,24 @@ func (t memoryTimerTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, own
 	return true, nil
 }
 
+// ReleaseTimerClaimBefore relinquishes a live claim without deleting its timer.
+func (t memoryTimerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
+	entry, ok := t.store.timers[timerKey]
+	if !ok || entry.Owner != owner || !leaseLive(entry, now) {
+		return false, nil
+	}
+	entry.Owner = ""
+	entry.LeaseExpiresAt = time.Time{}
+	t.store.timers[timerKey] = entry
+	return true, nil
+}
+
 func (t memoryTimerTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

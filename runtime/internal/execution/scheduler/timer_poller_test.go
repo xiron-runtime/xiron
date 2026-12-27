@@ -260,6 +260,54 @@ func (r *delayedExecutionRepository) Get(ctx context.Context, id core.ID) (*exec
 // A wait deadline can expire while the poller is loading the execution. The
 // transition must evaluate the snapshot against fresh time, not the timestamp
 // captured before claim and storage I/O.
+type failingExecutionRepository struct {
+	contracts.ExecutionRepository
+	err error
+}
+
+func (r *failingExecutionRepository) Get(context.Context, core.ID) (*executionmodel.Execution, error) {
+	return nil, r.err
+}
+
+func TestPollDueTimersReleasesClaimAfterTransientExecutionReadFailure(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	readErr := errors.New("temporary execution read failure")
+	sched.executions = &failingExecutionRepository{ExecutionRepository: h.store, err: readErr}
+	if count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID); count != 0 || !errors.Is(err, readErr) {
+		t.Fatalf("first PollDueTimers = (%d, %v), want (0, read failure)", count, err)
+	}
+	dueTimers, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueTimers after read failure: %v", err)
+	}
+	found := false
+	for _, candidate := range dueTimers {
+		if candidate.Key == key {
+			found = true
+			if candidate.Owner != "" || !candidate.LeaseExpiresAt.IsZero() {
+				t.Fatalf("claim after transient failure = owner %q lease %s; want released", candidate.Owner, candidate.LeaseExpiresAt)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("timer missing from due set after transient read failure")
+	}
+	sched.executions = h.store
+	if count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID); err != nil || count != 1 {
+		t.Fatalf("retry PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status after retry = %s, want ready", state.Status)
+	}
+}
+
 func TestPollDueTimersUsesFreshTimeAfterExecutionRead(t *testing.T) {
 	h := newWaitHarness(t)
 	sched := h.scheduler(t)

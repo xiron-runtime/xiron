@@ -413,6 +413,27 @@ func (t timerTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner str
 	return affected == 1, nil
 }
 
+func (t timerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, storage.ErrTimerOwnerEmpty
+	}
+	res, err := t.tx.ExecContext(ctx,
+		`UPDATE timer_store SET owner = NULL, lease_expires_at = NULL WHERE key = $1 AND owner = $2 AND lease_expires_at IS NOT NULL AND lease_expires_at > $3`,
+		timerKey, owner, now.UTC(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("postgres release live timer claim %q: %w", timerKey, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("postgres release live timer claim %q rows affected: %w", timerKey, err)
+	}
+	return affected == 1, nil
+}
+
 func (t timerTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	return listTimers(ctx, t.tx, prefix)
 }

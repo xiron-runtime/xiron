@@ -2537,6 +2537,36 @@ func (s *ExecutionStore) DeleteWaitTimerOwnedBeforeFenced(ctx context.Context, k
 	return deleted, err
 }
 
+// ReleaseWaitTimerClaimBeforeFenced releases a live timer claim while retaining
+// the timer and its due-index records. It allows immediate retry after transient
+// poller failures without weakening owner or lease fencing.
+func (s *ExecutionStore) ReleaseWaitTimerClaimBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	if err := validateRuntimeFence(runtimeOwnerID, revision); err != nil {
+		return false, err
+	}
+	if key == "" || owner == "" || now.IsZero() {
+		return false, fmt.Errorf("timer key, owner, and lease-check time are required")
+	}
+	released := false
+	err := s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if revision != 0 {
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil {
+				return err
+			}
+		}
+		releaser, ok := tx.(interface {
+			ReleaseTimerClaimBefore(context.Context, string, string, time.Time) (bool, error)
+		})
+		if !ok {
+			return fmt.Errorf("timer transaction does not support claim release")
+		}
+		var err error
+		released, err = releaser.ReleaseTimerClaimBefore(ctx, key, owner, now)
+		return err
+	})
+	return released, err
+}
+
 // validateRuntimeFence rejects partial fencing identities while preserving
 // explicit ownerless calls used by non-durable and isolated storage tests.
 func validateRuntimeFence(ownerID string, revision uint64) error {

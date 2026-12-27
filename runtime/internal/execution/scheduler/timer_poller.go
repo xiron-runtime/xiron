@@ -109,7 +109,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("renew wait timer %s: %w", timer.Key, err)
+		return 0, errors.Join(fmt.Errorf("renew wait timer %s: %w", timer.Key, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 
 	execution, err := s.executions.Get(ctx, payload.ExecutionID)
@@ -120,7 +120,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return 0, s.discardClaimedTimer(ctx, timer.Key, owner)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("load execution %s: %w", payload.ExecutionID, err)
+		return 0, errors.Join(fmt.Errorf("load execution %s: %w", payload.ExecutionID, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 	if execution.IsTerminal() {
 		// A terminal execution's timers belong to its own transition, so one that
@@ -165,7 +165,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 					slog.String("timer", timer.Key),
 					slog.Time("next_attempt_at", *state.NextAttemptAt),
 				)
-				return nil
+				return s.releaseClaimedTimer(ctx, timer.Key, owner)
 			}
 			if err := execution.ResumeRetryWait(payload.CapabilityID); err != nil {
 				return err
@@ -190,7 +190,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 					slog.Time("timer_due", timer.DueAt),
 					slog.Time("snapshot_wait_until", *state.WaitUntil),
 				)
-				return nil
+				return s.releaseClaimedTimer(ctx, timer.Key, owner)
 			}
 			switch state.WaitType {
 			case executionmodel.WaitTypeTimer, executionmodel.WaitTypeDeadline:
@@ -290,7 +290,10 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
+			return 0, err
+		}
+		return 0, errors.Join(err, s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 	if outcome.publish != nil {
 		if err := outcome.publish(); err != nil {
@@ -298,6 +301,24 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		}
 	}
 	return outcome.processed, nil
+}
+
+// releaseClaimedTimer makes a still-live timer immediately available after
+// transient processing failures. The storage operation preserves timer data and
+// discovery indexes, and rejects expired or replaced owners.
+func (s *Scheduler) releaseClaimedTimer(ctx context.Context, key, owner string) error {
+	runtimeOwnerID, revision := s.runtimeOwnerFence()
+	releaser, ok := s.waitStore.(interface {
+		ReleaseWaitTimerClaimBeforeFenced(context.Context, string, string, time.Time, string, uint64) (bool, error)
+	})
+	if !ok {
+		return fmt.Errorf("wait store does not support fenced timer claim release")
+	}
+	_, err := releaser.ReleaseWaitTimerClaimBeforeFenced(ctx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
+	if err != nil {
+		return fmt.Errorf("release claimed wait timer %s: %w", key, err)
+	}
+	return nil
 }
 
 // discardClaimedTimer removes a timer the poller claimed but can no longer use:

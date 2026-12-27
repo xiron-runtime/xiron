@@ -1447,26 +1447,52 @@ func reconcileAdoptedDeadlineIndexInTx(ctx context.Context, tx storage.KV, oldDa
 	if err != nil {
 		return err
 	}
-	keys, err := tx.List(ctx, prefix)
-	if err != nil {
-		return fmt.Errorf("list execution deadlines for %s: %w", execution.ID, err)
-	}
-	for _, key := range keys {
-		if key == newKey {
-			continue
+	const pageSize = 128
+	cursor := ""
+	for {
+		var keys []string
+		if lister, ok := tx.(storage.TxPrefixLister); ok {
+			keys, err = lister.ListAfter(ctx, prefix, cursor, pageSize)
+		} else {
+			var all []string
+			all, err = tx.List(ctx, prefix)
+			if err == nil {
+				for _, key := range all {
+					if key > cursor {
+						keys = append(keys, key)
+						if len(keys) == pageSize {
+							break
+						}
+					}
+				}
+			}
 		}
-		_, _, ownerID, err := storage.ParseExecutionDeadlineKey(key)
 		if err != nil {
-			return err
+			return fmt.Errorf("list execution deadlines for %s: %w", execution.ID, err)
 		}
-		if shared.ID(ownerID) != execution.ID {
-			continue
+		if len(keys) == 0 {
+			return nil
 		}
-		if err := tx.Delete(ctx, key); err != nil {
-			return fmt.Errorf("remove stale execution deadline index %s: %w", key, err)
+		for _, key := range keys {
+			cursor = key
+			if key == newKey {
+				continue
+			}
+			_, _, ownerID, err := storage.ParseExecutionDeadlineKey(key)
+			if err != nil {
+				return err
+			}
+			if shared.ID(ownerID) != execution.ID {
+				continue
+			}
+			if err := tx.Delete(ctx, key); err != nil {
+				return fmt.Errorf("remove stale execution deadline index %s: %w", key, err)
+			}
+		}
+		if len(keys) < pageSize {
+			return nil
 		}
 	}
-	return nil
 }
 
 // writeExecutionRevision compares execution's revision with the persisted one

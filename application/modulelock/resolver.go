@@ -191,7 +191,7 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 		}
 		if (module.Source.Type != "github" && module.Source.Type != "local" && module.Source.Type != "oci" && module.Source.Type != "custom") ||
 			strings.TrimSpace(module.Source.Identity) == "" ||
-			strings.ContainsAny(module.Source.Identity, "\\r\\n\\x00") ||
+			strings.ContainsAny(module.Source.Identity, "\r\n\x00") ||
 			!validDigest(module.Archive.SHA256) || !validDigest(module.Manifest.SHA256) ||
 			module.Dependencies == nil || module.Executors == nil || len(module.Executors) == 0 {
 			return nil, fmt.Errorf("%w: incomplete candidate metadata for %s@%s", ErrInvalidLock, id, module.Version)

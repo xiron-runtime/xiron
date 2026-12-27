@@ -1158,7 +1158,9 @@ type replacingBeforeClaimWaitStore struct {
 func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
 	if key == s.timerKey {
 		dueAt := s.replacementDueAt
-		if dueAt.IsZero() { dueAt = s.dueAt }
+		if dueAt.IsZero() {
+			dueAt = s.dueAt
+		}
 		if err := s.raw.PutTimer(ctx, key, dueAt, s.replacement); err != nil {
 			return false, err
 		}
@@ -1221,9 +1223,13 @@ func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) 
 	due := time.Now().UTC().Add(-time.Minute)
 	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
 	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	original, err := h.raw.GetTimer(h.ctx, key)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	rescheduled := due.Add(time.Hour)
 	wrapper := &replacingBeforeClaimWaitStore{
 		WaitStore: base, raw: h.raw, timerKey: key, replacement: original,
@@ -1234,7 +1240,9 @@ func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) 
 	if err != nil || count != 0 {
 		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil) after deadline replacement", count, err)
 	}
-	if wrapper.claimed { t.Fatal("poller claimed a rescheduled timer using the stale due time") }
+	if wrapper.claimed {
+		t.Fatal("poller claimed a rescheduled timer using the stale due time")
+	}
 	current, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
 	if err != nil { t.Fatal(err) }
 	for _, timer := range current {

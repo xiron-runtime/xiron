@@ -2413,6 +2413,7 @@ func (s *ExecutionStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, 
 				return err
 			}
 		}
+		var err error
 		claimed, err = tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
 		return err
 	})

@@ -139,6 +139,13 @@ type PrefixLister interface {
 	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
 }
 
+// TxPrefixLister provides bounded ordered scans inside a KV transaction. After is
+// exclusive; an empty cursor starts at the first key. Backends apply the limit in
+// the storage query so transactional cleanup can page large namespaces safely.
+type TxPrefixLister interface {
+	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
 // TimerPrefixLister provides bounded ordered scans inside a timer transaction.
 // It lets terminal cleanup delete large timer sets without materializing every key.
 type TimerPrefixLister interface {

@@ -378,6 +378,9 @@ func (t *txOps) CompareAndSwap(ctx context.Context, key string, old, new []byte)
 func (t *txOps) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
 }
+func (t *txOps) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listAfter(ctx, t.tx, prefix, after, limit)
+}
 
 type timerTx struct {
 	tx *sql.Tx
@@ -393,6 +396,9 @@ func (t timerTx) CompareAndSwap(ctx context.Context, key string, old, new []byte
 }
 func (t timerTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
+}
+func (t timerTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listAfter(ctx, t.tx, prefix, after, limit)
 }
 func (t timerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
 	return claimTimerExpected(ctx, t.tx, timerKey, owner, lease, dueAt, data, time.Now())

@@ -423,42 +423,46 @@ func (s *ExecutionStore) ClearDispatchIntentsFenced(ctx context.Context, executi
 
 // clearDispatchIntentsInTx removes an execution's intent records and their ready
 // index in one transaction. Recovery calls it before re-deriving intents.
+// deletePrefixInTx removes a namespace in bounded, ordered pages when the
+// backend exposes transactional prefix pagination. The cursor advances past
+// each deleted page, so deleting keys cannot make a later page skip entries.
+// Third-party stores retain the List fallback until they implement TxPrefixLister.
+func deletePrefixInTx(ctx context.Context, tx storage.KV, prefix, description string) error {
+	const pageSize = 128
+	cursor := ""
+	for {
+		var keys []string
+		var err error
+		if lister, ok := tx.(storage.TxPrefixLister); ok {
+			keys, err = lister.ListAfter(ctx, prefix, cursor, pageSize)
+		} else {
+			var all []string
+			all, err = tx.List(ctx, prefix)
+			if err == nil { for _, key := range all { if key > cursor { keys = append(keys, key); if len(keys) == pageSize { break } } } }
+		}
+		if err != nil { return fmt.Errorf("list %s: %w", description, err) }
+		if len(keys) == 0 { return nil }
+		for _, key := range keys {
+			cursor = key
+			if err := tx.Delete(ctx, key); err != nil { return fmt.Errorf("delete %s %s: %w", description, key, err) }
+		}
+		if len(keys) < pageSize { return nil }
+	}
+}
+
 func clearDispatchIntentsInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
 	intentPrefix, err := storage.Prefix(dispatchIntentNamespace, string(executionID))
-	if err != nil {
-		return fmt.Errorf("prefix dispatch intents for execution %s: %w", executionID, err)
-	}
-	intentKeys, err := tx.List(ctx, intentPrefix)
-	if err != nil {
-		return fmt.Errorf("list dispatch intents for execution %s: %w", executionID, err)
-	}
-	for _, key := range intentKeys {
-		if err := tx.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete dispatch intent %s: %w", key, err)
-		}
-	}
+	if err != nil { return fmt.Errorf("prefix dispatch intents for execution %s: %w", executionID, err) }
+	if err := deletePrefixInTx(ctx, tx, intentPrefix, fmt.Sprintf("dispatch intents for execution %s", executionID)); err != nil { return err }
 	return clearDispatchReadyIndexInTx(ctx, tx, executionID)
 }
 
-// clearDispatchReadyIndexInTx removes an execution's ready-index entries while
-// leaving intent records intact. Terminal transitions use it so finished work is
-// no longer discoverable by a batch claim, without invalidating an owner-fenced
-// single-intent operation that raced with the terminal commit.
+// deleteDispatchIntentsForExecutionInTx removes an execution's intent records
+// in bounded pages. The caller owns the surrounding transaction.
 func deleteDispatchIntentsForExecutionInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
 	prefix, err := storage.Prefix(dispatchIntentNamespace, string(executionID))
-	if err != nil {
-		return fmt.Errorf("prefix dispatch intents for deleted execution %s: %w", executionID, err)
-	}
-	keys, err := tx.List(ctx, prefix)
-	if err != nil {
-		return fmt.Errorf("list dispatch intents for deleted execution %s: %w", executionID, err)
-	}
-	for _, key := range keys {
-		if err := tx.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete dispatch intent %s for execution %s: %w", key, executionID, err)
-		}
-	}
-	return nil
+	if err != nil { return fmt.Errorf("prefix dispatch intents for deleted execution %s: %w", executionID, err) }
+	return deletePrefixInTx(ctx, tx, prefix, fmt.Sprintf("dispatch intents for deleted execution %s", executionID))
 }
 
 func clearDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
@@ -466,16 +470,7 @@ func clearDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, executionID
 	if err != nil {
 		return fmt.Errorf("prefix ready dispatch intents for execution %s: %w", executionID, err)
 	}
-	readyKeys, err := tx.List(ctx, readyPrefix)
-	if err != nil {
-		return fmt.Errorf("list ready dispatch intents for execution %s: %w", executionID, err)
-	}
-	for _, key := range readyKeys {
-		if err := tx.Delete(ctx, key); err != nil {
-			return fmt.Errorf("delete ready dispatch intent %s: %w", key, err)
-		}
-	}
-	return nil
+	return deletePrefixInTx(ctx, tx, readyPrefix, fmt.Sprintf("ready dispatch intents for execution %s", executionID))
 }
 
 // Delete removes the durable record before the in-memory record. A failed

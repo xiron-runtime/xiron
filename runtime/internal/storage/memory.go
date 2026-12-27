@@ -531,6 +531,16 @@ func (t memoryTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return keys, nil
 }
 
+func (t memoryTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil { return nil, err }
+	if limit <= 0 { return []string{}, nil }
+	keys := make([]string, 0, limit)
+	for key := range t.store.data { if strings.HasPrefix(key, prefix) && key > after { keys = append(keys, key) } }
+	sort.Strings(keys)
+	if len(keys) > limit { keys = keys[:limit] }
+	return keys, nil
+}
+
 // memoryTimerTx operates on the store maps while WithTimer holds the data lock.
 type memoryTimerTx struct {
 	store *MemoryStore

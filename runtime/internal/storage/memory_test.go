@@ -183,7 +183,6 @@ func TestMemoryStoreClosedRejectsOperations(t *testing.T) {
 	}
 }
 
-
 func TestMemoryStoreTransactionPanicRollsBackAndPreservesPanic(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()

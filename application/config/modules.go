@@ -15,7 +15,7 @@ import (
 type ModulesConfig struct {
 	Dependencies map[string]string `yaml:"dependencies,omitempty" mapstructure:"dependencies"`
 	LocalModules []string          `yaml:"localModules,omitempty" mapstructure:"localModules"`
-	Registries   []ModuleRegistry   `yaml:"registries,omitempty" mapstructure:"registries"`
+	Registries   []ModuleRegistry  `yaml:"registries,omitempty" mapstructure:"registries"`
 }
 
 type ModuleRegistry struct {

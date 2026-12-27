@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,14 +91,51 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
 		return "", false, fmt.Errorf("%w: extracted Module manifest digest differs from lock", artifact.ErrChecksumMismatch)
 	}
-	var identity struct {
-		APIVersion string `json:"apiVersion"`
-		Kind string `json:"kind"`
-		Metadata struct { Name string `json:"name"`; Version string `json:"version"` } `json:"metadata"`
+	var manifest localModuleManifest
+	decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return "", false, fmt.Errorf("%w: decode extracted manifest: %v", ErrInvalidLock, err)
 	}
-	if err := json.Unmarshal(manifestBytes, &identity); err != nil { return "", false, fmt.Errorf("%w: decode extracted manifest: %v", ErrInvalidLock, err) }
-	if identity.APIVersion != "xiron/module/v1" || identity.Kind != "module" || identity.Metadata.Name != moduleID || identity.Metadata.Version != module.Version {
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return "", false, fmt.Errorf("%w: trailing data in extracted manifest", ErrInvalidLock)
+	}
+	if manifest.APIVersion != "xiron/module/v1" || manifest.Kind != "module" ||
+		manifest.Metadata.Name != moduleID || manifest.Metadata.Version != module.Version {
 		return "", false, fmt.Errorf("%w: extracted manifest identity does not match lock entry", ErrInvalidLock)
+	}
+	if len(manifest.Executors) != len(module.Executors) {
+		return "", false, fmt.Errorf("%w: extracted Executor set differs from lock", ErrInvalidLock)
+	}
+	for executorID, lockedExecutor := range module.Executors {
+		packaged, exists := manifest.Executors[executorID]
+		if !exists || packaged.Runtime.Protocol != lockedExecutor.Protocol ||
+			packaged.Runtime.Kind != lockedExecutor.Runtime || len(packaged.Artifacts) != len(lockedExecutor.Artifacts) {
+			return "", false, fmt.Errorf("%w: extracted Executor %s metadata differs from lock", ErrInvalidLock, executorID)
+		}
+		for target, digest := range lockedExecutor.Artifacts {
+			packagedArtifact, exists := packaged.Artifacts[target]
+			if !exists || packagedArtifact.SHA256 != digest || packagedArtifact.Path == "" ||
+				strings.Contains(packagedArtifact.Path, "\\") || strings.HasPrefix(packagedArtifact.Path, "/") ||
+				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
+				return "", false, fmt.Errorf("%w: extracted Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
+			}
+			artifactPath := filepath.Join(stage, filepath.FromSlash(packagedArtifact.Path))
+			artifactInfo, err := os.Lstat(artifactPath)
+			if err != nil {
+				return "", false, fmt.Errorf("inspect packaged Executor artifact %s: %w", target, err)
+			}
+			if artifactInfo.Mode()&os.ModeSymlink != 0 || !artifactInfo.Mode().IsRegular() {
+				return "", false, fmt.Errorf("%w: Executor artifact %s is not a regular file", ErrInvalidLock, target)
+			}
+			actual, err := artifact.DigestFileContext(ctx, artifactPath)
+			if err != nil {
+				return "", false, fmt.Errorf("digest packaged Executor artifact %s: %w", target, err)
+			}
+			if actual != digest {
+				return "", false, fmt.Errorf("%w: Executor artifact %s digest differs from lock", artifact.ErrChecksumMismatch, target)
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil { return "", false, err }
 	if err := os.Rename(stage, versionPath); err != nil {

@@ -1695,8 +1695,8 @@ type DispatchIntent struct {
 }
 
 const (
-	dispatchIntentNamespace       = "dispatch_intents"
-	dispatchReadyNamespace        = "dispatch_ready"
+	dispatchIntentNamespace        = "dispatch_intents"
+	dispatchReadyNamespace         = "dispatch_ready"
 	dispatchReadyInstanceNamespace = "dispatch_ready_instances"
 )
 
@@ -2272,12 +2272,13 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, intentKey, readyKey string, instanceID shared.ID) (bool, error) {
 	owned := false
 	err := s.store.WithTx(ctx, func(tx storage.Tx) error {
+		legacyReadyKey := dispatchReadyNamespace + strings.TrimPrefix(intentKey, dispatchIntentNamespace)
 		data, err := tx.Get(ctx, intentKey)
 		if errors.Is(err, storage.ErrNotFound) {
 			if err := tx.Delete(ctx, readyKey); err != nil {
 				return err
 			}
-			return nil
+			return tx.Delete(ctx, legacyReadyKey)
 		}
 		if err != nil {
 			return fmt.Errorf("read dispatch intent %s: %w", intentKey, err)
@@ -2298,7 +2299,10 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, in
 			if err := tx.Delete(ctx, intentKey); err != nil {
 				return fmt.Errorf("delete orphan dispatch intent %s: %w", intentKey, err)
 			}
-			return tx.Delete(ctx, readyKey)
+			if err := tx.Delete(ctx, readyKey); err != nil {
+				return err
+			}
+			return tx.Delete(ctx, legacyReadyKey)
 		}
 		if err != nil {
 			return fmt.Errorf("read execution %s for dispatch intent %s: %w", intent.ExecutionID, intentKey, err)
@@ -2311,7 +2315,10 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, in
 			return fmt.Errorf("dispatch intent %s references execution %s but snapshot contains %s", intentKey, intent.ExecutionID, execution.ID)
 		}
 		if execution.IsTerminal() {
-			return tx.Delete(ctx, readyKey)
+			if err := tx.Delete(ctx, readyKey); err != nil {
+				return err
+			}
+			return tx.Delete(ctx, legacyReadyKey)
 		}
 		owned = execution.InstanceID == instanceID
 		return nil
@@ -2321,7 +2328,6 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, in
 	}
 	return owned, nil
 }
-
 // releaseClaimedDispatchIntents releases every intent in claimed behind owner's
 // fence. It detaches from ctx and bounds the work so a failed claim cannot leave
 // owned intents behind when the caller's context is cancelled. Every release is

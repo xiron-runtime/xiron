@@ -137,3 +137,23 @@ func TestInstallLockedRejectsUnsafeInstallRootAndDoesNotPublishOnFailure(t *test
 		t.Fatalf("failed install published destination: %v", err)
 	}
 }
+
+func TestInstallLockedDetectsCorruptExistingExecutorArtifact(t *testing.T) {
+	root := t.TempDir()
+	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
+	options := InstallOptions{
+		ArchivePath: archive,
+		CASRoot: filepath.Join(root, "cas"),
+		InstallRoot: filepath.Join(root, "modules"),
+	}
+	installed, _, err := InstallLocked(context.Background(), lock, "@acme/app", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installed, "bin", "core"), []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := InstallLocked(context.Background(), lock, "@acme/app", options); !errors.Is(err, artifact.ErrChecksumMismatch) {
+		t.Fatalf("corrupt existing artifact error = %v", err)
+	}
+}

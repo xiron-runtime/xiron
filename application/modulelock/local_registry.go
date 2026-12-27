@@ -22,17 +22,11 @@ const (
 	maxLocalArchive   = 2 << 30
 )
 
-// LocalRegistry reads immutable, packaged Module releases from a portable
-// directory tree: <root>/@scope/name/<semver>/{module.json,module.tar.gz}.
-// The manifest is the same xiron/module/v1 document validated by the schema;
-// the archive digest covers the exact distributable bytes.
 type LocalRegistry struct {
 	name string
 	root string
 }
 
-// NewLocalRegistry opens a local package repository. Its root must be a real
-// directory; symlink roots are rejected to keep the repository boundary clear.
 func NewLocalRegistry(name, root string) (*LocalRegistry, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -56,157 +50,232 @@ func NewLocalRegistry(name, root string) (*LocalRegistry, error) {
 }
 
 func (r *LocalRegistry) Name() string {
-	if r == nil { return "" }
+	if r == nil {
+		return ""
+	}
 	return r.name
 }
 
 type localModuleManifest struct {
 	APIVersion string `json:"apiVersion"`
-	Kind string `json:"kind"`
-	Metadata struct {
-		Name string `json:"name"`
-		Version string `json:"version"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name        string `json:"name"`
+		Version     string `json:"version"`
 		Description string `json:"description,omitempty"`
-		License string `json:"license,omitempty"`
+		License     string `json:"license,omitempty"`
 	} `json:"metadata"`
-	Types string `json:"types,omitempty"`
-	DefaultExecutor string `json:"defaultExecutor,omitempty"`
-	Dependencies map[string]string `json:"dependencies,omitempty"`
-	Exports map[string]struct {
-		Input json.RawMessage `json:"input"`
-		Output json.RawMessage `json:"output"`
-		Executor string `json:"executor,omitempty"`
-		Operation string `json:"operation,omitempty"`
+	Types           string            `json:"types,omitempty"`
+	DefaultExecutor string            `json:"defaultExecutor,omitempty"`
+	Dependencies    map[string]string `json:"dependencies,omitempty"`
+	Exports         map[string]struct {
+		Input     json.RawMessage `json:"input"`
+		Output    json.RawMessage `json:"output"`
+		Executor  string          `json:"executor,omitempty"`
+		Operation string          `json:"operation,omitempty"`
 	} `json:"exports"`
 	Executors map[string]struct {
-		Source string `json:"source,omitempty"`
-		Build json.RawMessage `json:"build,omitempty"`
-		Artifact string `json:"artifact,omitempty"`
+		Source    string          `json:"source,omitempty"`
+		Build     json.RawMessage `json:"build,omitempty"`
+		Artifact  string          `json:"artifact,omitempty"`
 		Artifacts map[string]struct {
-			Path string `json:"path"`
-			SHA256 string `json:"sha256"`
+			Path    string `json:"path"`
+			SHA256  string `json:"sha256"`
 			WASIABI string `json:"wasiAbi,omitempty"`
 		} `json:"artifacts,omitempty"`
 		Launcher json.RawMessage `json:"launcher,omitempty"`
-		Runtime struct {
-			Kind string `json:"kind"`
-			Protocol string `json:"protocol"`
-			Transport string `json:"transport"`
+		Runtime  struct {
+			Kind       string `json:"kind"`
+			Protocol   string `json:"protocol"`
+			Transport  string `json:"transport"`
 			Entrypoint string `json:"entrypoint"`
 		} `json:"runtime,omitempty"`
 		Environment map[string]string `json:"environment,omitempty"`
 	} `json:"executors"`
 }
 
-// Candidates enumerates all packaged versions of id. Symlinks, malformed
-// release directories, oversized manifests/archives and identity mismatches
-// are errors rather than silently skipped releases.
 func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate, error) {
-	if ctx == nil { return nil, errors.New("local Module registry context is nil") }
-	if r == nil || r.root == "" { return nil, errors.New("local Module registry is not initialized") }
-	if err := ValidateID(id); err != nil { return nil, err }
-	if err := ctx.Err(); err != nil { return nil, err }
+	if ctx == nil {
+		return nil, errors.New("local Module registry context is nil")
+	}
+	if r == nil || r.root == "" {
+		return nil, errors.New("local Module registry is not initialized")
+	}
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
 	scopeDir := filepath.Join(r.root, "@"+scope)
 	scopeInfo, err := os.Lstat(scopeDir)
-	if errors.Is(err, os.ErrNotExist) { return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id) }
-	if err != nil { return nil, err }
-	if scopeInfo.Mode()&os.ModeSymlink != 0 || !scopeInfo.IsDir() { return nil, fmt.Errorf("unsafe local Module scope path for %s", id) }
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if scopeInfo.Mode()&os.ModeSymlink != 0 || !scopeInfo.IsDir() {
+		return nil, fmt.Errorf("unsafe local Module scope path for %s", id)
+	}
 	moduleDir := filepath.Join(scopeDir, name)
 	info, err := os.Lstat(moduleDir)
-	if errors.Is(err, os.ErrNotExist) { return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id) }
-	if err != nil { return nil, err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return nil, fmt.Errorf("unsafe local Module path for %s", id) }
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("unsafe local Module path for %s", id)
+	}
 	entries, err := os.ReadDir(moduleDir)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	var candidates []Candidate
 	for _, entry := range entries {
-		if err := ctx.Err(); err != nil { return nil, err }
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		version := entry.Name()
 		parsed, err := semver.StrictNewVersion(version)
-		if err != nil || parsed.String() != version { continue }
+		if err != nil || parsed.String() != version {
+			continue
+		}
 		dir := filepath.Join(moduleDir, version)
 		dirInfo, err := os.Lstat(dir)
-		if err != nil { return nil, err }
-		if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() { return nil, fmt.Errorf("unsafe local Module release directory %s", dir) }
+		if err != nil {
+			return nil, err
+		}
+		if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+			return nil, fmt.Errorf("unsafe local Module release directory %s", dir)
+		}
 		manifestPath := filepath.Join(dir, LocalManifestFile)
 		manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
-		if err != nil { return nil, fmt.Errorf("read %s: %w", manifestPath, err) }
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", manifestPath, err)
+		}
 		var manifest localModuleManifest
 		decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&manifest); err != nil { return nil, fmt.Errorf("decode local Module %s@%s: %w", id, version, err) }
+		if err := decoder.Decode(&manifest); err != nil {
+			return nil, fmt.Errorf("decode local Module %s@%s: %w", id, version, err)
+		}
 		if manifest.APIVersion != "xiron/module/v1" || manifest.Kind != "module" ||
 			manifest.Metadata.Name != id || manifest.Metadata.Version != version ||
 			len(manifest.Exports) == 0 || len(manifest.Executors) == 0 {
 			return nil, fmt.Errorf("%w: local Module manifest identity or required metadata mismatch for %s@%s", ErrInvalidLock, id, version)
 		}
-		if manifest.Dependencies == nil { manifest.Dependencies = map[string]string{} }
-		if err := decoder.Decode(new(any)); err != io.EOF { return nil, fmt.Errorf("%w: trailing JSON content in %s@%s", ErrInvalidLock, id, version) }
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return nil, fmt.Errorf("%w: trailing JSON content in %s@%s", ErrInvalidLock, id, version)
+		}
+		if manifest.Dependencies == nil {
+			manifest.Dependencies = map[string]string{}
+		}
 		archivePath := filepath.Join(dir, LocalArchiveFile)
 		archiveDigest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
-		if err != nil { return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err) }
+		if err != nil {
+			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err)
+		}
 		manifestSum := sha256.Sum256(manifestBytes)
 		module := Module{
-			Version: version,
-			Source: Source{Type:"local", Identity:"local:"+r.name+"/"+id+"@"+version},
-			Archive: Digest{SHA256:"sha256:"+archiveDigest},
-			Manifest: Digest{SHA256:"sha256:"+hex.EncodeToString(manifestSum[:])},
+			Version:      version,
+			Source:       Source{Type: "local", Identity: "local:" + r.name + "/" + id + "@" + version},
+			Archive:      Digest{SHA256: "sha256:" + archiveDigest},
+			Manifest:     Digest{SHA256: "sha256:" + hex.EncodeToString(manifestSum[:])},
 			Dependencies: manifest.Dependencies,
-			Executors: make(map[string]Executor, len(manifest.Executors)),
+			Executors:    make(map[string]Executor, len(manifest.Executors)),
 		}
 		for executorID, raw := range manifest.Executors {
-			if len(raw.Artifacts) == 0 { return nil, fmt.Errorf("%w: local Module %s@%s Executor %s has no packaged artifacts", ErrInvalidLock, id, version, executorID) }
+			if len(raw.Artifacts) == 0 {
+				return nil, fmt.Errorf("%w: local Module %s@%s Executor %s has no packaged artifacts", ErrInvalidLock, id, version, executorID)
+			}
 			artifacts := make(map[string]string, len(raw.Artifacts))
-			for target, artifact := range raw.Artifacts { artifacts[target] = artifact.SHA256 }
-			module.Executors[executorID] = Executor{Protocol:raw.Runtime.Protocol, Runtime:raw.Runtime.Kind, Artifacts:artifacts}
+			for target, artifact := range raw.Artifacts {
+				artifacts[target] = artifact.SHA256
+			}
+			module.Executors[executorID] = Executor{Protocol: raw.Runtime.Protocol, Runtime: raw.Runtime.Kind, Artifacts: artifacts}
 		}
-		candidates = append(candidates, Candidate{Module:module})
+		candidates = append(candidates, Candidate{Module: module})
 	}
-	if len(candidates) == 0 { return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id) }
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
+	}
 	return candidates, nil
 }
 
 func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, fmt.Errorf("file is not a bounded regular file")
 	}
 	file, err := os.Open(path)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil { return nil, err }
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) { return nil, errors.New("file changed while opening") }
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, errors.New("file changed while opening")
+	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil { return nil, err }
-	if int64(len(data)) > limit { return nil, fmt.Errorf("file exceeds %d bytes", limit) }
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
 	return data, nil
 }
 
 func digestBoundedRegularFile(ctx context.Context, path string, limit int64) (string, error) {
 	info, err := os.Lstat(path)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
 		return "", errors.New("archive is not a bounded regular file")
 	}
 	file, err := os.Open(path)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil { return "", err }
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) { return "", errors.New("archive changed while opening") }
+	if err != nil {
+		return "", err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "", errors.New("archive changed while opening")
+	}
 	hash := sha256.New()
-	reader := &contextReader{ctx:ctx, reader:io.LimitReader(file, limit+1)}
+	reader := &contextReader{ctx: ctx, reader: io.LimitReader(file, limit+1)}
 	n, err := io.Copy(hash, reader)
-	if err != nil { return "", err }
-	if n > limit { return "", fmt.Errorf("archive exceeds %d bytes", limit) }
+	if err != nil {
+		return "", err
+	}
+	if n > limit {
+		return "", fmt.Errorf("archive exceeds %d bytes", limit)
+	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-type contextReader struct { ctx context.Context; reader io.Reader }
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
 func (r *contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil { return 0, err }
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
 	return r.reader.Read(p)
 }

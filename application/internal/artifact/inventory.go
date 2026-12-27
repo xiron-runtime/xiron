@@ -76,6 +76,7 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if !openedRootInfo.IsDir() || !os.SameFile(rootInfo, openedRootInfo) {
 		return nil, fmt.Errorf("%w: CAS object namespace changed while opening", ErrManifestInvalid)
 	}
+
 	const inventoryPageSize = 256
 	result := make([]ObjectInfo, 0)
 	for {
@@ -90,38 +91,38 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-		name := entry.Name()
-		if strings.HasPrefix(name, ".stage-") {
-			continue
-		}
-		path := filepath.Join(root, name)
-		info := ObjectInfo{Path: path, State: ObjectUnsafe}
-		if len(name) == 64 {
-			if _, digestErr := canonicalFileDigest(name); digestErr == nil {
-				info.Digest = "sha256:" + strings.ToLower(name)
+			name := entry.Name()
+			if strings.HasPrefix(name, ".stage-") {
+				continue
 			}
-		}
-		if info.Digest == "" {
-			info.Reason = "entry name is not a canonical SHA-256 digest"
-		} else {
-			fileInfo, statErr := entry.Info()
-			if statErr != nil {
-				info.Reason = statErr.Error()
-			} else if fileInfo.Mode()&os.ModeSymlink != 0 || !fileInfo.Mode().IsRegular() {
-				info.Reason = "object is not a regular file"
-			} else {
-				info.Size = fileInfo.Size()
-				actual, hashErr := digestRegularFileContext(ctx, path, fileInfo)
-				if hashErr != nil {
-					info.Reason = hashErr.Error()
-				} else if actual != info.Digest {
-					info.State = ObjectCorrupt
-					info.Reason = "content digest does not match object name"
-				} else {
-					info.State = ObjectVerified
+			path := filepath.Join(root, name)
+			info := ObjectInfo{Path: path, State: ObjectUnsafe}
+			if len(name) == 64 {
+				if _, digestErr := canonicalFileDigest(name); digestErr == nil {
+					info.Digest = "sha256:" + strings.ToLower(name)
 				}
 			}
-		}
+			if info.Digest == "" {
+				info.Reason = "entry name is not a canonical SHA-256 digest"
+			} else {
+				fileInfo, statErr := entry.Info()
+				if statErr != nil {
+					info.Reason = statErr.Error()
+				} else if fileInfo.Mode()&os.ModeSymlink != 0 || !fileInfo.Mode().IsRegular() {
+					info.Reason = "object is not a regular file"
+				} else {
+					info.Size = fileInfo.Size()
+					actual, hashErr := digestRegularFileContext(ctx, path, fileInfo)
+					if hashErr != nil {
+						info.Reason = hashErr.Error()
+					} else if actual != info.Digest {
+						info.State = ObjectCorrupt
+						info.Reason = "content digest does not match object name"
+					} else {
+						info.State = ObjectVerified
+					}
+				}
+			}
 			result = append(result, info)
 		}
 		if errors.Is(readErr, io.EOF) || len(entries) == 0 {

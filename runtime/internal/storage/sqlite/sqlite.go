@@ -681,7 +681,7 @@ func listTimersAfter(ctx context.Context, q querier, prefix, after string, limit
 	if limit <= 0 {
 		return []string{}, nil
 	}
-	rows, err := q.QueryContext(ctx, "SELECT key FROM timer_store WHERE key LIKE ? ESCAPE '\\\\' AND key > ? ORDER BY key LIMIT ?", escapeLike(prefix)+"%", after, limit)
+	rows, err := q.QueryContext(ctx, `SELECT key FROM timer_store WHERE key LIKE ? ESCAPE '\\' AND key > ? ORDER BY key LIMIT ?`, escapeLike(prefix)+"%", after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list timer keys after %q: %w", prefix, err)
 	}

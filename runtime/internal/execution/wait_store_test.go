@@ -444,7 +444,9 @@ func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T
 		timerPayload, err := EncodeWaitTimer(WaitTimerPayload{
 			ExecutionID: exec.ID, CapabilityID: capID, AttemptID: attempt, InstanceID: exec.InstanceID,
 		})
-		if err != nil { t.Fatalf("EncodeWaitTimer bulk %d: %v", i, err) }
+		if err != nil {
+			t.Fatalf("EncodeWaitTimer bulk %d: %v", i, err)
+		}
 		key, write := waitTimerFixture(t, exec, capID, attempt, dueAt.Add(time.Duration(i+2)*time.Second), timerPayload)
 		timerKeys = append(timerKeys, key)
 		writes = append(writes, write)

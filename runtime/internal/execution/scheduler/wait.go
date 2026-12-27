@@ -91,6 +91,10 @@ type WaitStore interface {
 	// DeleteWaitTimerOwnedBeforeFenced removes a timer and its due index only while
 	// the claimant's lease and the runtime-owner fence are both still valid.
 	DeleteWaitTimerOwnedBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error)
+	// ClaimWaitTimerExpectedFenced atomically claims only the exact timer snapshot
+	// discovered by this poll pass, preventing a replaced timer generation from
+	// being consumed using stale due-time or payload data.
+	ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error)
 	GetSignalDelivery(ctx context.Context, executionID core.ID, deliveryID string) (*executionmodel.SignalDelivery, error)
 	Reload(ctx context.Context, executionID core.ID) (*executionmodel.Execution, error)
 }

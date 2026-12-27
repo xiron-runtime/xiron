@@ -2500,7 +2500,6 @@ func (s *ExecutionStore) DeleteWaitTimerOwnedFenced(ctx context.Context, key, ow
 	return deleted, err
 }
 
-
 // DeleteWaitTimerOwnedBeforeFenced removes a timer and its due-index entry
 // only while both the runtime owner fence and the timer lease are still live.
 // It is used by cleanup paths that may run after a worker has been delayed.

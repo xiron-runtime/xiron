@@ -34,7 +34,7 @@ func TestNewLocalArchiveResolverUsesLockedRegistryIdentity(t *testing.T) {
 	}
 	if _, err := resolver(context.Background(), "@acme/app", Module{
 		Version: "1.0.0",
-		Source: Source{Type: "github", Identity: "github:acme/app"},
+		Source:  Source{Type: "github", Identity: "github:acme/app"},
 	}); err == nil {
 		t.Fatal("remote source accepted by local-only resolver")
 	}

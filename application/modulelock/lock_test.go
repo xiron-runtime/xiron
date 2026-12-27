@@ -202,3 +202,29 @@ func TestUpdateFailurePreservesPreviousLock(t *testing.T) {
 		t.Fatal("failed update modified the existing lockfile")
 	}
 }
+
+func TestReadRejectsSymlinkLockFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "outside.json")
+	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, FileName)
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := ReadFile(link); err == nil {
+		t.Fatal("symlink lockfile was accepted")
+	}
+}
+
+func TestReadAcceptsRepositoryV1SchemaFixture(t *testing.T) {
+	path := filepath.Join("..", "..", "schemas", "fixtures", "modules-lock.valid.json")
+	lock, err := ReadFile(path)
+	if err != nil {
+		t.Fatalf("read V1 schema fixture: %v", err)
+	}
+	if len(lock.Modules) != 1 {
+		t.Fatalf("fixture modules = %d, want 1", len(lock.Modules))
+	}
+}

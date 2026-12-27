@@ -3,6 +3,7 @@ package modulelock
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -235,6 +236,13 @@ func (l Lock) CanonicalJSON() ([]byte, error) {
 }
 
 func ReadFile(path string) (Lock, error) {
+	pathInfo, err := os.Lstat(path)
+	if err != nil {
+		return Lock{}, err
+	}
+	if pathInfo.Mode()&os.ModeSymlink != 0 || !pathInfo.Mode().IsRegular() {
+		return Lock{}, fmt.Errorf("%w: lock path is not a regular file", ErrInvalidLock)
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return Lock{}, err
@@ -244,8 +252,8 @@ func ReadFile(path string) (Lock, error) {
 	if err != nil {
 		return Lock{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return Lock{}, fmt.Errorf("%w: lock path is not a regular file", ErrInvalidLock)
+	if !info.Mode().IsRegular() || !os.SameFile(pathInfo, info) {
+		return Lock{}, fmt.Errorf("%w: lock file changed while opening", ErrInvalidLock)
 	}
 	if info.Size() > maxLockBytes {
 		return Lock{}, fmt.Errorf("%w: lock exceeds %d bytes", ErrInvalidLock, maxLockBytes)
@@ -286,16 +294,23 @@ func Update(ctx context.Context, projectRoot string, mutate func(*Lock) error) e
 	if err != nil {
 		return fmt.Errorf("resolve project root: %w", err)
 	}
-	info, err := os.Stat(root)
+	info, err := os.Lstat(root)
 	if err != nil {
 		return fmt.Errorf("inspect project root: %w", err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("project root is not a directory: %s", root)
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("project root is not a real directory: %s", root)
 	}
 	guardDir := filepath.Join(root, ".xiron")
 	if err := os.MkdirAll(guardDir, 0o700); err != nil {
 		return fmt.Errorf("create project lock directory: %w", err)
+	}
+	guardInfo, err := os.Lstat(guardDir)
+	if err != nil {
+		return fmt.Errorf("inspect project lock directory: %w", err)
+	}
+	if guardInfo.Mode()&os.ModeSymlink != 0 || !guardInfo.IsDir() {
+		return fmt.Errorf("project lock path is not a real directory: %s", guardDir)
 	}
 	guard, err := runtimepin.Acquire(ctx, filepath.Join(guardDir, "modules.lock.guard"), runtimepin.Exclusive)
 	if err != nil {
@@ -327,6 +342,13 @@ func Update(ctx context.Context, projectRoot string, mutate func(*Lock) error) e
 func WriteFileAtomic(path string, lock Lock) error {
 	data, err := lock.CanonicalJSON()
 	if err != nil {
+		return err
+	}
+	if existing, err := os.Lstat(path); err == nil {
+		if existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
+			return fmt.Errorf("%w: refusing to replace a non-regular lock path", ErrInvalidLock)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	directory := filepath.Dir(path)

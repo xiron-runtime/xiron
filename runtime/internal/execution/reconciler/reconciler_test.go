@@ -23,7 +23,11 @@ type claimCall struct {
 	limit      int
 }
 
-type releaseContext struct { cancelled bool; hasDeadline bool; deadline time.Time }
+type releaseContext struct {
+	cancelled   bool
+	hasDeadline bool
+	deadline    time.Time
+}
 
 type releaseCall struct {
 	executionID  core.ID
@@ -135,8 +139,12 @@ func (l *staticLookup) Get(ctx context.Context, executionID core.ID) (*execution
 	l.mu.Lock()
 	onGet := l.onGet
 	l.mu.Unlock()
-	if onGet != nil { onGet(ctx, executionID) }
-	if err := ctx.Err(); err != nil { return nil, err }
+	if onGet != nil {
+		onGet(ctx, executionID)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.err != nil {
@@ -511,23 +519,44 @@ func TestReconcileCancellationReleasesEntireClaimedBatchWithDetachedBoundedConte
 	claimer.ready = []*executionmodel.DispatchIntent{first, second, third}
 	lookup.executions[secondExec.ID] = secondExec
 	lookup.executions[thirdExec.ID] = thirdExec
+
 	ctx, cancel := context.WithCancel(context.Background())
 	var once sync.Once
-	lookup.onGet = func(context.Context, core.ID) { once.Do(cancel) }
-	err := r.Reconcile(ctx)
-	if !errors.Is(err, context.Canceled) { t.Fatalf("Reconcile error = %v, want context.Canceled", err) }
-	claims, releases, operations, _ := claimer.snapshot()
-	if len(claims) != 1 || len(releases) != 3 { t.Fatalf("claim/release counts = (%d, %d), want (1, 3)", len(claims), len(releases)) }
-	for i, release := range claimer.releaseCtx {
-		if release.cancelled { t.Fatalf("release %d used cancelled context", i) }
-		if !release.hasDeadline { t.Fatalf("release %d has no bounded cleanup deadline", i) }
-		remaining := time.Until(release.deadline)
-		if remaining <= 0 || remaining > 5*time.Second { t.Fatalf("release %d deadline remaining = %s, want (0, 5s]", i, remaining) }
+	lookup.onGet = func(context.Context, core.ID) {
+		once.Do(cancel)
 	}
-	if len(operations) != 4 { t.Fatalf("claimer operations = %v, want claim plus three releases", operations) }
-	for _, intent := range claimer.ready { if intent.Owner != "" || intent.LeaseExpiresAt != nil { t.Errorf("intent %s remains claimed: %+v", intent.ExecutionID, intent) } }
+	err := r.Reconcile(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Reconcile error = %v, want context.Canceled", err)
+	}
+	claims, releases, operations, _ := claimer.snapshot()
+	if len(claims) != 1 || len(releases) != 3 {
+		t.Fatalf("claim/release counts = (%d, %d), want (1, 3)", len(claims), len(releases))
+	}
+	for i, release := range claimer.releaseCtx {
+		if release.cancelled {
+			t.Fatalf("release %d used cancelled context", i)
+		}
+		if !release.hasDeadline {
+			t.Fatalf("release %d has no bounded cleanup deadline", i)
+		}
+		remaining := time.Until(release.deadline)
+		if remaining <= 0 || remaining > 5*time.Second {
+			t.Fatalf("release %d deadline remaining = %s, want (0, 5s]", i, remaining)
+		}
+	}
+	if len(operations) != 4 {
+		t.Fatalf("claimer operations = %v, want claim plus three releases", operations)
+	}
+	for _, intent := range claimer.ready {
+		if intent.Owner != "" || intent.LeaseExpiresAt != nil {
+			t.Errorf("intent %s remains claimed: %+v", intent.ExecutionID, intent)
+		}
+	}
 	events, busOps := bus.snapshot()
-	if len(events) != 0 || len(busOps) != 0 { t.Fatalf("cancelled batch published events=%d operations=%v", len(events), busOps) }
+	if len(events) != 0 || len(busOps) != 0 {
+		t.Fatalf("cancelled batch published events=%d operations=%v", len(events), busOps)
+	}
 }
 
 func TestReconcileForeignIntentDoesNotReleaseForeignClaimButCleansVerifiedOwnedTail(t *testing.T) {
@@ -539,12 +568,27 @@ func TestReconcileForeignIntentDoesNotReleaseForeignClaimButCleansVerifiedOwnedT
 	claimer.ready = []*executionmodel.DispatchIntent{first, foreign, owned}
 	lookup.executions[foreignExec.ID] = foreignExec
 	lookup.executions[ownedExec.ID] = ownedExec
-	if err := r.Reconcile(context.Background()); err != nil { t.Fatalf("Reconcile: %v", err) }
+
+	if err := r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
 	_, releases, _, _ := claimer.snapshot()
-	if len(releases) != 2 { t.Fatalf("release count = %d, want initial owned and verified owned tail", len(releases)) }
-	for _, release := range releases { if release.executionID == foreign.ExecutionID { t.Fatal("foreign dispatch claim was released") } }
-	if foreign.Owner == "" { t.Fatal("foreign dispatch claim was mutated") }
-	if owned.Owner != "" { t.Fatal("verified owned tail claim was stranded") }
+	if len(releases) != 2 {
+		t.Fatalf("release count = %d, want initial owned and verified owned tail", len(releases))
+	}
+	for _, release := range releases {
+		if release.executionID == foreign.ExecutionID {
+			t.Fatal("foreign dispatch claim was released")
+		}
+	}
+	if foreign.Owner == "" {
+		t.Fatal("foreign dispatch claim was mutated")
+	}
+	if owned.Owner != "" {
+		t.Fatal("verified owned tail claim was stranded")
+	}
 	events, busOps := bus.snapshot()
-	if len(events) != 1 || len(busOps) != 1 { t.Fatalf("foreign invariant should stop publishing after first item: events=%d bus=%v", len(events), busOps) }
+	if len(events) != 1 || len(busOps) != 1 {
+		t.Fatalf("foreign invariant should stop publishing after first item: events=%d bus=%v", len(events), busOps)
+	}
 }

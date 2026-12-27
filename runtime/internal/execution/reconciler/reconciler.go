@@ -146,18 +146,28 @@ func (r *Reconciler) Run(ctx context.Context) error {
 // intent. An execution whose durable instance identity disagrees with the claim
 // is an invariant violation: the batch stops without a release or a publish.
 func (r *Reconciler) Reconcile(ctx context.Context) error {
-	if err := ctx.Err(); err != nil { return err }
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	owner := string(r.cfg.InstanceID) + "/reconciler/" + string(core.NewID("claim_"))
 	intents, err := r.claims.ClaimReadyDispatchIntentsFenced(ctx, r.cfg.InstanceID, owner, r.cfg.Lease, r.cfg.BatchSize, r.cfg.OwnerID, r.cfg.OwnerRevision)
-	if err != nil { return fmt.Errorf("claim dispatch intents: %w", err) }
+	if err != nil {
+		return fmt.Errorf("claim dispatch intents: %w", err)
+	}
 
 	// Claims cover the whole batch. Track the outstanding tail so cancellation
 	// cannot strand work until lease expiry.
 	outstanding := make([]*executionmodel.DispatchIntent, 0, len(intents))
-	for _, intent := range intents { if intent != nil { outstanding = append(outstanding, intent) } }
+	for _, intent := range intents {
+		if intent != nil {
+			outstanding = append(outstanding, intent)
+		}
+	}
 	removeOutstanding := func(target *executionmodel.DispatchIntent) {
 		for i, candidate := range outstanding {
-			if candidate.ExecutionID == target.ExecutionID && candidate.CapabilityID == target.CapabilityID && candidate.AttemptID == target.AttemptID {
+			if candidate.ExecutionID == target.ExecutionID &&
+				candidate.CapabilityID == target.CapabilityID &&
+				candidate.AttemptID == target.AttemptID {
 				outstanding = append(outstanding[:i], outstanding[i+1:]...)
 				return
 			}
@@ -166,16 +176,30 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
+		// Iterate a snapshot because successful releases remove entries from the
+		// outstanding slice.
 		for _, candidate := range append([]*executionmodel.DispatchIntent(nil), outstanding...) {
-			if candidate == nil || (protected != nil && candidate.ExecutionID == protected.ExecutionID && candidate.CapabilityID == protected.CapabilityID && candidate.AttemptID == protected.AttemptID) { continue }
+			if candidate == nil {
+				continue
+			}
+			if protected != nil &&
+				candidate.ExecutionID == protected.ExecutionID &&
+				candidate.CapabilityID == protected.CapabilityID &&
+				candidate.AttemptID == protected.AttemptID {
+				continue
+			}
 			exec, lookupErr := r.executions.Get(cleanupCtx, candidate.ExecutionID)
 			if lookupErr == nil && exec != nil && exec.InstanceID != r.cfg.InstanceID {
 				r.cfg.Logger.Error("foreign dispatch intent returned by claim",
-					slog.String("instance", string(r.cfg.InstanceID)), slog.String("execution_id", string(candidate.ExecutionID)), slog.String("owner_instance", string(exec.InstanceID)))
+					slog.String("instance", string(r.cfg.InstanceID)),
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.String("owner_instance", string(exec.InstanceID)))
 				continue
 			}
 			if releaseErr := r.claims.ReleaseDispatchIntentFenced(cleanupCtx, candidate.ExecutionID, candidate.CapabilityID, candidate.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
-				r.cfg.Logger.Error("release outstanding dispatch claim", slog.String("execution_id", string(candidate.ExecutionID)), slog.String("error", releaseErr.Error()))
+				r.cfg.Logger.Error("release outstanding dispatch claim",
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.String("error", releaseErr.Error()))
 				continue
 			}
 			removeOutstanding(candidate)
@@ -183,35 +207,67 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	}
 
 	for _, intent := range intents {
-		if intent == nil { continue }
-		if err := ctx.Err(); err != nil { releaseOutstanding(ctx, nil); return err }
+		if intent == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			releaseOutstanding(ctx, nil)
+			return err
+		}
 		exec, err := r.executions.Get(ctx, intent.ExecutionID)
 		if err != nil {
-			r.cfg.Logger.Warn("load execution for dispatch reconciliation", slog.String("execution_id", string(intent.ExecutionID)), slog.String("error", err.Error()))
+			r.cfg.Logger.Warn("load execution for dispatch reconciliation",
+				slog.String("execution_id", string(intent.ExecutionID)),
+				slog.String("error", err.Error()))
 			if ctx.Err() != nil {
 				releaseOutstanding(ctx, nil)
 				return ctx.Err()
 			}
 			if releaseErr := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
-				r.cfg.Logger.Error("release dispatch claim after lookup failure", slog.String("execution_id", string(intent.ExecutionID)), slog.String("error", releaseErr.Error()))
-			} else { removeOutstanding(intent) }
+				r.cfg.Logger.Error("release dispatch claim after lookup failure",
+					slog.String("execution_id", string(intent.ExecutionID)),
+					slog.String("error", releaseErr.Error()))
+			} else {
+				removeOutstanding(intent)
+			}
 			continue
 		}
 		if exec.InstanceID != r.cfg.InstanceID {
-			r.cfg.Logger.Error("foreign dispatch intent returned by claim", slog.String("instance", string(r.cfg.InstanceID)), slog.String("execution_id", string(intent.ExecutionID)), slog.String("owner_instance", string(exec.InstanceID)))
+			r.cfg.Logger.Error("foreign dispatch intent returned by claim",
+				slog.String("instance", string(r.cfg.InstanceID)),
+				slog.String("execution_id", string(intent.ExecutionID)),
+				slog.String("owner_instance", string(exec.InstanceID)))
 			releaseOutstanding(ctx, intent)
 			return nil
 		}
 		if err := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); err != nil {
-			r.cfg.Logger.Error("release dispatch claim", slog.String("execution_id", string(intent.ExecutionID)), slog.String("capability_id", string(intent.CapabilityID)), slog.String("error", err.Error()))
+			r.cfg.Logger.Error("release dispatch claim",
+				slog.String("execution_id", string(intent.ExecutionID)),
+				slog.String("capability_id", string(intent.CapabilityID)),
+				slog.String("error", err.Error()))
 			continue
 		}
 		removeOutstanding(intent)
-		if err := ctx.Err(); err != nil { releaseOutstanding(ctx, nil); return err }
-		ready := event.New(event.CapabilityReady, exec.ID, exec.CorrelationID, intent.CapabilityID, event.CapabilityReadyPayload{Params: exec.Params(intent.CapabilityID)})
+		if err := ctx.Err(); err != nil {
+			releaseOutstanding(ctx, nil)
+			return err
+		}
+		ready := event.New(
+			event.CapabilityReady,
+			exec.ID,
+			exec.CorrelationID,
+			intent.CapabilityID,
+			event.CapabilityReadyPayload{Params: exec.Params(intent.CapabilityID)},
+		)
 		if err := r.bus.Publish(ctx, ready); err != nil {
-			if errors.Is(err, context.Canceled) && ctx.Err() != nil { releaseOutstanding(ctx, nil); return err }
-			r.cfg.Logger.Error("publish reconciled capability readiness", slog.String("execution_id", string(exec.ID)), slog.String("capability_id", string(intent.CapabilityID)), slog.String("error", err.Error()))
+			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+				releaseOutstanding(ctx, nil)
+				return err
+			}
+			r.cfg.Logger.Error("publish reconciled capability readiness",
+				slog.String("execution_id", string(exec.ID)),
+				slog.String("capability_id", string(intent.CapabilityID)),
+				slog.String("error", err.Error()))
 		}
 	}
 	return nil

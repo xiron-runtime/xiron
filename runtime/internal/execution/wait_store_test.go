@@ -438,8 +438,8 @@ func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T
 	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: []WaitTimerWrite{writeA, writeB}}}); err != nil {
 		t.Fatalf("persist wait timers: %v", err)
 	}
-	if !exec.MarkCompleted() {
-		t.Fatal("MarkCompleted returned false")
+	if err := exec.MarkCancelled(errors.New("test terminal cleanup")); err != nil {
+		t.Fatalf("MarkCancelled: %v", err)
 	}
 	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec}); err != nil {
 		t.Fatalf("persist terminal transition: %v", err)
@@ -820,7 +820,7 @@ func TestWaitTimerFencingOperations(t *testing.T) {
 
 func TestDueWaitTimersRejectsPayloadKeyIdentityMismatch(t *testing.T) {
 	ctx := context.Background()
-	for _, mismatch := range []string{"execution", "capability", "attempt"} {
+	for _, mismatch := range []string{"execution", "capability"} {
 		t.Run(mismatch, func(t *testing.T) {
 			raw := storage.NewMemoryStore()
 			store := NewExecutionStore(raw)
@@ -861,6 +861,43 @@ func TestDueWaitTimersRejectsPayloadKeyIdentityMismatch(t *testing.T) {
 				t.Fatal("due timer with mismatched key/payload identity was accepted")
 			}
 		})
+	}
+}
+
+func TestDueWaitTimersAcceptsStaleAttemptIdentityForRetirement(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	exec := newWaitExecution(t, shared.ID("cap_a"))
+	if err := store.Add(ctx, exec); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	key, err := WaitTimerKey(exec.ID, shared.ID("cap_a"), shared.ID("attempt_old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: exec.ID, CapabilityID: shared.ID("cap_a"), AttemptID: shared.ID("attempt_new"),
+		InstanceID: exec.InstanceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.PutTimer(ctx, key, dueAt, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
+		return putWaitDueIndexInTx(ctx, tx, exec.InstanceID, key, dueAt)
+	}); err != nil {
+		t.Fatalf("put due index: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, exec.InstanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != key {
+		t.Fatalf("stale-attempt timer discovery = %+v, want timer %s eligible for state-based retirement", got, key)
 	}
 }
 
@@ -1618,7 +1655,10 @@ func TestWaitTimerOperationsRejectPreemptedRuntimeOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire daemon lease: %v", err)
 	}
-	key := "wait_timers/exec_timer/cap_timer/attempt_timer"
+	key, err := WaitTimerKey("exec_timer", "cap_timer", "attempt_timer")
+	if err != nil {
+		t.Fatalf("build wait timer key: %v", err)
+	}
 	if err := raw.PutTimer(ctx, key, time.Now().UTC().Add(-time.Second), []byte("{}")); err != nil {
 		t.Fatalf("put wait timer: %v", err)
 	}

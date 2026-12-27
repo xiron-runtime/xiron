@@ -759,8 +759,8 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 // DueWaitTimersForInstance returns at most limit due wait timers belonging to
 // instanceID, ordered by due time then key. It repairs dangling index entries
 // transactionally while leaving live timer claims and leases untouched. The
-// instance-scoped index is hex ordered rather than time ordered, so discovery
-// scans all owned entries, sorts eligible timers by due time, then applies limit.
+// time-ordered index and bounded prefix pagination avoid scanning future timers
+// or sorting the complete instance index on each poll.
 // removeForeignWaitDueIndex removes an instance-scoped index only when the
 // timer still exists and its payload explicitly assigns it to another instance.
 // The timer and index are re-read in one transaction so concurrent reassignment

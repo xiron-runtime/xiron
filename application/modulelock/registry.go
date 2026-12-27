@@ -78,6 +78,9 @@ func (r *RegistrySet) Names() []string {
 // are ordinary misses; transport, authentication, and integrity errors fail
 // closed. The configured source position becomes the resolver priority.
 func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, error) {
+	if ctx == nil {
+		return nil, errors.New("Module registry query context is nil")
+	}
 	if r == nil || len(r.sources) == 0 {
 		return nil, fmt.Errorf("%w: no Module registries configured", ErrRegistryNotFound)
 	}

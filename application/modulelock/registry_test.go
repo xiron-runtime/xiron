@@ -86,3 +86,30 @@ func (s *cancelingCandidateSource) Candidates(ctx context.Context, id string) ([
 	s.cancel()
 	return nil, ErrRegistryNotFound
 }
+
+func TestResolverUsesRegistrySetPriorityAndPersistsRegistryProvenance(t *testing.T) {
+	preferred := &testCandidateSource{name: "preferred", items: []Candidate{
+		candidate("1.0.0", "1.0.0", "mirror-a", map[string]string{}),
+	}}
+	fallback := &testCandidateSource{name: "fallback", items: []Candidate{
+		candidate("1.0.0", "1.0.0", "mirror-b", map[string]string{}),
+	}}
+	set, err := NewRegistrySet(preferred, fallback)
+	if err != nil { t.Fatal(err) }
+	lock, err := (&Resolver{Provider: set}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "1.0.0"},
+	}, nil)
+	if err != nil { t.Fatal(err) }
+	module := lock.Modules["@acme/app"]
+	if module.Source.Identity != "mirror-a" || module.Registry != "preferred" {
+		t.Fatalf("resolved provenance = source %q registry %q, want mirror-a/preferred", module.Source.Identity, module.Registry)
+	}
+}
+
+func TestRegistrySetRejectsNilContext(t *testing.T) {
+	set, err := NewRegistrySet(&testCandidateSource{name: "local"})
+	if err != nil { t.Fatal(err) }
+	if _, err := set.Candidates(nil, "@acme/app"); err == nil {
+		t.Fatal("nil context must be rejected")
+	}
+}

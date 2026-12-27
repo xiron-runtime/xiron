@@ -480,7 +480,7 @@ func (s *ExecutionStore) Delete(ctx context.Context, executionID shared.ID) erro
 		return fmt.Errorf("read execution %s from memory: %w", executionID, err)
 	}
 
-	err = s.store.WithTx(ctx, func(tx storage.Tx) error {
+	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
 		data, err := tx.Get(ctx, key)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return err
@@ -490,7 +490,13 @@ func (s *ExecutionStore) Delete(ctx context.Context, executionID shared.ID) erro
 		if err := tx.Delete(ctx, key); err != nil {
 			return err
 		}
-		return removeExecutionDeadlineIndexInTx(ctx, tx, data, liveKey)
+		if err := removeExecutionDeadlineIndexInTx(ctx, tx, data, liveKey); err != nil {
+			return err
+		}
+		if err := clearDispatchReadyIndexInTx(ctx, tx, executionID); err != nil {
+			return err
+		}
+		return clearWaitTimersForExecutionInTx(ctx, tx, executionID)
 	})
 	if err != nil {
 		return fmt.Errorf("delete execution %s: %w", executionID, err)

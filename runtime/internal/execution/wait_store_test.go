@@ -219,6 +219,47 @@ func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID sh
 	return key
 }
 
+func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
+	ctx := context.Background()
+	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_a"))
+	attempt := shared.NewID("attempt_")
+	intent := NewDispatchIntent(exec.ID, shared.ID("cap_a"), attempt)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	dueAt := time.Now().UTC().Add(time.Hour)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: exec.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt})
+	if err != nil {
+		t.Fatalf("EncodeWaitTimer: %v", err)
+	}
+	timerKey, write := waitTimerFixture(t, exec, shared.ID("cap_a"), attempt, dueAt, payload)
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: []WaitTimerWrite{write}}}); err != nil {
+		t.Fatalf("persist wait timer: %v", err)
+	}
+	if err := store.Delete(ctx, exec.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if keys, err := raw.ListTimers(ctx, "timers/"+string(exec.ID)+"/"); err != nil {
+		t.Fatalf("ListTimers: %v", err)
+	} else if len(keys) != 0 {
+		t.Fatalf("deleted execution retained timers: %v", keys)
+	}
+	lookup, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatalf("WaitDueLookupKey: %v", err)
+	}
+	if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("deleted execution retained due lookup %s: %v", lookup, err)
+	}
+	ready, err := raw.List(ctx, dispatchReadyExecutionPrefix(exec.ID))
+	if err != nil {
+		t.Fatalf("list ready dispatch index: %v", err)
+	}
+	if len(ready) != 0 {
+		t.Fatalf("deleted execution retained ready dispatch index: %v", ready)
+	}
+}
+
 func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T) {
 	ctx := context.Background()
 	capabilityID := shared.ID("cap_a")

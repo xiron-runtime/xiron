@@ -107,7 +107,12 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	if err := ValidateID(id); err != nil { return nil, err }
 	if err := ctx.Err(); err != nil { return nil, err }
 	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
-	moduleDir := filepath.Join(r.root, "@"+scope, name)
+	scopeDir := filepath.Join(r.root, "@"+scope)
+	scopeInfo, err := os.Lstat(scopeDir)
+	if errors.Is(err, os.ErrNotExist) { return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id) }
+	if err != nil { return nil, err }
+	if scopeInfo.Mode()&os.ModeSymlink != 0 || !scopeInfo.IsDir() { return nil, fmt.Errorf("unsafe local Module scope path for %s", id) }
+	moduleDir := filepath.Join(scopeDir, name)
 	info, err := os.Lstat(moduleDir)
 	if errors.Is(err, os.ErrNotExist) { return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id) }
 	if err != nil { return nil, err }
@@ -117,7 +122,6 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	var candidates []Candidate
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil { return nil, err }
-		if !entry.IsDir() { continue }
 		version := entry.Name()
 		parsed, err := semver.StrictNewVersion(version)
 		if err != nil || parsed.String() != version { continue }
@@ -134,9 +138,11 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if err := decoder.Decode(&manifest); err != nil { return nil, fmt.Errorf("decode local Module %s@%s: %w", id, version, err) }
 		if manifest.APIVersion != "xiron/module/v1" || manifest.Kind != "module" ||
 			manifest.Metadata.Name != id || manifest.Metadata.Version != version ||
-			manifest.Dependencies == nil || len(manifest.Executors) == 0 {
+			len(manifest.Exports) == 0 || len(manifest.Executors) == 0 {
 			return nil, fmt.Errorf("%w: local Module manifest identity or required metadata mismatch for %s@%s", ErrInvalidLock, id, version)
 		}
+		if manifest.Dependencies == nil { manifest.Dependencies = map[string]string{} }
+		if err := decoder.Decode(new(any)); err != io.EOF { return nil, fmt.Errorf("%w: trailing JSON content in %s@%s", ErrInvalidLock, id, version) }
 		archivePath := filepath.Join(dir, LocalArchiveFile)
 		archiveDigest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
 		if err != nil { return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err) }

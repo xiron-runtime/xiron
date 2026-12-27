@@ -20,7 +20,7 @@ func writeLocalModule(t *testing.T, root, id, version string) string {
 	archive := []byte("immutable module archive " + version)
 	if err := os.WriteFile(filepath.Join(dir, LocalArchiveFile), archive, 0o644); err != nil { t.Fatal(err) }
 	artifact := sha256.Sum256([]byte("executor " + version))
-	manifest := fmt.Sprintf(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":%q,"version":%q},"dependencies":{},"executors":{"core":{"artifacts":{"linux-amd64":{"path":"core","sha256":"sha256:%s"}},"runtime":{"kind":"process","protocol":"xiron/executor/v1"}}}}`, id, version, hex.EncodeToString(artifact[:]))
+	manifest := fmt.Sprintf(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":%q,"version":%q},"exports":{"run":{"input":"Input","output":"Output"}},"dependencies":{},"executors":{"core":{"artifacts":{"linux-amd64":{"path":"core","sha256":"sha256:%s"}},"runtime":{"kind":"process","protocol":"xiron/executor/v1","transport":"stdio-json","entrypoint":"core"}}}}`, id, version, hex.EncodeToString(artifact[:]))
 	if err := os.WriteFile(filepath.Join(dir, LocalManifestFile), []byte(manifest), 0o644); err != nil { t.Fatal(err) }
 	return dir
 }
@@ -66,7 +66,7 @@ func TestLocalRegistryRejectsSymlinkedReleaseAndArchive(t *testing.T) {
 func TestLocalRegistryRejectsManifestIdentityMismatchAndMissingModule(t *testing.T) {
 	root := t.TempDir()
 	dir := writeLocalModule(t, root, "@acme/app", "1.0.0")
-	if err := os.WriteFile(filepath.Join(dir, LocalManifestFile), []byte(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":"@acme/other","version":"1.0.0"},"dependencies":{},"executors":{"core":{}}}`), 0o644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(dir, LocalManifestFile), []byte(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":"@acme/other","version":"1.0.0"},"exports":{"run":{"input":"Input","output":"Output"}},"dependencies":{},"executors":{"core":{}}}`), 0o644); err != nil { t.Fatal(err) }
 	registry, err := NewLocalRegistry("workspace", root)
 	if err != nil { t.Fatal(err) }
 	if _, err := registry.Candidates(context.Background(), "@acme/app"); err == nil { t.Fatal("manifest identity mismatch must fail") }

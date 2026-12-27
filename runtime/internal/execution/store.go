@@ -721,6 +721,54 @@ func (s *ExecutionStore) DueWaitTimers(ctx context.Context, now time.Time, limit
 // ordered, so this method reads every owned entry, filters by due time, and
 // stops after limit matches. It only reads: claim and lease state are left to
 // ClaimWaitTimer, and a timer under a live lease may still be returned.
+// removeDanglingWaitDueIndex removes an index only while its exact instance,
+// timer key, and reverse lookup still agree and the timer is still absent.
+// Rechecking all three records in one timer transaction prevents a stale
+// discovery read from deleting a concurrently recreated or reassigned timer.
+func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
+	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		return err
+	}
+	if indexKey != expectedIndex {
+		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		return err
+	}
+	return s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		owner, indexedKey, err := storage.ParseWaitDueKey(indexKey)
+		if err != nil {
+			return err
+		}
+		if owner != string(instanceID) || indexedKey != timerKey {
+			return fmt.Errorf("wait due index %q has mismatched owner or timer", indexKey)
+		}
+		reverse, err := tx.Get(ctx, lookupKey)
+		if errors.Is(err, storage.ErrNotFound) || (err == nil && string(reverse) != indexKey) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read wait due lookup %s: %w", lookupKey, err)
+		}
+		_, err = tx.GetTimer(ctx, timerKey)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, storage.ErrTimerNotFound) {
+			return fmt.Errorf("recheck wait timer %s: %w", timerKey, err)
+		}
+		if err := tx.Delete(ctx, indexKey); err != nil {
+			return fmt.Errorf("remove dangling wait due index %s: %w", indexKey, err)
+		}
+		if err := tx.Delete(ctx, lookupKey); err != nil {
+			return fmt.Errorf("remove dangling wait due lookup %s: %w", lookupKey, err)
+		}
+		return nil
+	})
+}
+
 func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceID shared.ID, now time.Time, limit int) ([]storage.Timer, error) {
 	if instanceID == "" {
 		return nil, fmt.Errorf("instance ID is required")
@@ -755,8 +803,11 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 		}
 		data, err := s.store.GetTimer(ctx, timerKey)
 		if errors.Is(err, storage.ErrTimerNotFound) {
-			// The timer was removed outside a transition that maintained the
-			// index. Treat the stale pointer as absent rather than waking work.
+			// A timer removed outside a coordinated transition leaves an orphan
+			// due index. Repair it with an exact transactional ownership check.
+			if cleanupErr := s.removeDanglingWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil {
+				return nil, cleanupErr
+			}
 			continue
 		}
 		if err != nil {

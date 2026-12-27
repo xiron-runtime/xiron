@@ -899,6 +899,86 @@ func TestDueWaitTimersIgnoreForeignInstancePayload(t *testing.T) {
 	}
 }
 
+func TestDueWaitTimersRepairsDanglingIndexAndLookup(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_1")
+	timerKey, err := storage.TimerKey("exec_missing", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		if err := tx.Put(ctx, indexKey, []byte(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(indexKey))
+	}); err != nil {
+		t.Fatalf("seed dangling due index: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("returned timers = %+v, want none", got)
+	}
+	if _, err := raw.Get(ctx, indexKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("dangling due index remains: %v", err)
+	}
+	if _, err := raw.Get(ctx, lookupKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("dangling reverse lookup remains: %v", err)
+	}
+}
+
+func TestDueWaitTimersDanglingCleanupPreservesReassignedLookup(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_1")
+	timerKey, err := storage.TimerKey("exec_missing", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentIndex, err := storage.WaitDueKey("inst_other", timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		if err := tx.Put(ctx, staleIndex, []byte(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(currentIndex))
+	}); err != nil {
+		t.Fatalf("seed reassigned lookup: %v", err)
+	}
+	if _, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10); err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if _, err := raw.Get(ctx, staleIndex); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stale index remains: %v", err)
+	}
+	if got, err := raw.Get(ctx, lookupKey); err != nil || string(got) != currentIndex {
+		t.Fatalf("reassigned lookup = %q, %v; want %q", got, err, currentIndex)
+	}
+}
+
 func TestWaitKeysAndPayloadEncodeDecode(t *testing.T) {
 	key, err := WaitTimerKey("exec_1", "cap_1", "attempt_1")
 	if err != nil || key != "timers/exec_1/cap_1/attempt_1" {

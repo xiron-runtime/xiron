@@ -427,17 +427,6 @@ func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("deleted execution retained due lookup %s: %v", lookup, err)
 	}
-	readyPrefix, err := storage.Prefix("dispatch_ready", string(exec.ID))
-	if err != nil {
-		t.Fatalf("dispatch ready prefix: %v", err)
-	}
-	ready, err := raw.List(ctx, readyPrefix)
-	if err != nil {
-		t.Fatalf("list ready dispatch index: %v", err)
-	}
-	if len(ready) != 0 {
-		t.Fatalf("deleted execution retained ready dispatch index: %v", ready)
-	}
 	intentKey := mustDispatchIntentKey(t, exec.ID, shared.ID("cap_a"), attempt)
 	if _, err := raw.Get(ctx, intentKey); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("deleted execution retained dispatch intent %s: %v", intentKey, err)

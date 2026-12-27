@@ -1307,7 +1307,7 @@ func TestSaveWaitTransitionRejectsExpiredTimerLeaseAtomically(t *testing.T) {
 	}
 	_, err = store.SaveWaitTransition(ctx, WaitTransitionRequest{
 		Execution: exec,
-		Effects: WaitEffects{DeleteTimers: []WaitTimerDelete{{Key: key, Owner: "timer-worker", RequireExisting: true}}},
+		Effects:   WaitEffects{DeleteTimers: []WaitTimerDelete{{Key: key, Owner: "timer-worker", RequireExisting: true}}},
 	})
 	if !errors.Is(err, ErrWaitTimerLeaseLost) {
 		t.Fatalf("SaveWaitTransition error = %v, want ErrWaitTimerLeaseLost", err)

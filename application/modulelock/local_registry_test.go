@@ -67,7 +67,7 @@ func TestLocalRegistryRejectsSymlinkedReleaseAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(dir, LocalArchiveFile)
+	archive := filepath.Join(dir, localArchiveFile("app"))
 	if err := os.Remove(archive); err != nil {
 		t.Fatal(err)
 	}

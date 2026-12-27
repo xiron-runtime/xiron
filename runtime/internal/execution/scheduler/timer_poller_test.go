@@ -32,7 +32,7 @@ func enterDueWait(t *testing.T, h *waitHarness, sched *Scheduler, waitType execu
 // instance-scoped poller discovers by index, not by scanning the timer space.
 func indexRawWaitTimer(t *testing.T, h *waitHarness, timerKey string, due time.Time) {
 	t.Helper()
-	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, timerKey)
 	if err != nil {
 		t.Fatalf("WaitDueKey: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestPollDueTimersPreservesTimerWhenCommitLeaseIsLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestDiscardClaimedTimerPreservesExpiredLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestPollDueTimersReclaimsExpiredClaimAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitTimerKey: %v", err)
 	}
-	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
 	if err != nil {
 		t.Fatalf("WaitDueKey: %v", err)
 	}

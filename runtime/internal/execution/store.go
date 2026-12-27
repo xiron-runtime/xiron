@@ -840,18 +840,19 @@ func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instance
 // instance-scoped index and timer still agree inside one transaction. An
 // existing pointer to another valid index for this timer is treated as a
 // concurrent reassignment and is never overwritten.
-func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) (bool, error) {
+func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) (storage.Timer, bool, error) {
 	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
 	if err != nil {
-		return false, err
+		return storage.Timer{}, false, err
 	}
 	if indexKey != expectedIndex {
-		return false, fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
+		return storage.Timer{}, false, fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}
 	lookupKey, err := storage.WaitDueLookupKey(timerKey)
 	if err != nil {
-		return false, err
+		return storage.Timer{}, false, err
 	}
+	var discovered storage.Timer
 	active := false
 	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
 		owner, indexedTimerKey, err := storage.ParseWaitDueKey(indexKey)
@@ -867,6 +868,10 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 		}
 		if err != nil {
 			return fmt.Errorf("recheck wait due index %s: %w", indexKey, err)
+		}
+		dueAt, err := time.Parse(time.RFC3339Nano, string(indexValue))
+		if err != nil {
+			return fmt.Errorf("decode wait due timestamp %s: %w", indexKey, err)
 		}
 		data, err := tx.GetTimer(ctx, timerKey)
 		if errors.Is(err, storage.ErrTimerNotFound) {
@@ -896,6 +901,7 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 		if err == nil {
 			if string(currentLookup) == indexKey {
 				active = true
+				discovered = storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: append([]byte(nil), data...)}
 				return nil
 			}
 			pointedOwner, pointedTimer, parseErr := storage.ParseWaitDueKey(string(currentLookup))
@@ -936,12 +942,11 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 			if !errors.Is(targetErr, storage.ErrNotFound) {
 				return fmt.Errorf("verify wait due lookup target %s: %w", currentLookup, targetErr)
 			}
-			// The reverse pointer is dangling; this still-live index is the
-			// only candidate discovery can safely restore.
 			if err := tx.Put(ctx, lookupKey, []byte(indexKey)); err != nil {
 				return fmt.Errorf("repair wait due lookup %s: %w", lookupKey, err)
 			}
 			active = true
+			discovered = storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: append([]byte(nil), data...)}
 			return nil
 		}
 		if !errors.Is(err, storage.ErrNotFound) {
@@ -951,9 +956,10 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 			return fmt.Errorf("repair wait due lookup %s: %w", lookupKey, err)
 		}
 		active = true
+		discovered = storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: append([]byte(nil), data...)}
 		return nil
 	})
-	return active, err
+	return discovered, active, err
 }
 
 func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceID shared.ID, now time.Time, limit int) ([]storage.Timer, error) {
@@ -1018,14 +1024,14 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 		// The index can be valid while its reverse lookup was lost by an
 		// interrupted legacy write. Repair only an absent pointer; never
 		// replace a pointer that now names another canonical index.
-		activeIndex, repairErr := s.ensureWaitDueLookup(ctx, instanceID, indexKey, timerKey)
+		discovered, activeIndex, repairErr := s.ensureWaitDueLookup(ctx, instanceID, indexKey, timerKey)
 		if repairErr != nil {
 			return nil, repairErr
 		}
-		if !activeIndex {
+		if !activeIndex || discovered.DueAt.After(now) {
 			continue
 		}
-		result = append(result, storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: data})
+		result = append(result, discovered)
 	}
 	// The index key is ordered by instance and timer identity, not due time.
 	// Scan every candidate before applying the limit so callers receive the

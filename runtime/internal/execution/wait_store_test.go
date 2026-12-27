@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"sync"
 	"time"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -1664,7 +1665,6 @@ func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
 	}
 }
 
-
 func TestDueWaitTimersPreservesDuplicateWhenReverseTargetIsMalformed(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()
@@ -1715,5 +1715,85 @@ func TestDueWaitTimersPreservesDuplicateWhenReverseTargetIsMalformed(t *testing.
 	}
 	if value, err := raw.Get(ctx, lookupKey); err != nil || string(value) != targetIndex {
 		t.Fatalf("malformed reverse pointer was modified: %q, %v", value, err)
+	}
+}
+
+
+type replacingTimerReadStore struct {
+	storage.Store
+	once        sync.Once
+	timerKey    string
+	replacement []byte
+	dueAt       time.Time
+}
+
+func (s *replacingTimerReadStore) GetTimer(ctx context.Context, key string) ([]byte, error) {
+	data, err := s.Store.GetTimer(ctx, key)
+	if err != nil || key != s.timerKey {
+		return data, err
+	}
+	s.once.Do(func() {
+		if replaceErr := s.Store.PutTimer(ctx, key, s.dueAt, s.replacement); replaceErr != nil {
+			panic(replaceErr)
+		}
+	})
+	return data, nil
+}
+
+func TestDueWaitTimersReturnsPayloadRevalidatedInsideTransaction(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	instanceID := shared.ID("inst_atomic_discovery")
+	timerKey, err := storage.TimerKey("exec_atomic_discovery", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	oldData, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_atomic_discovery", CapabilityID: "cap_a", AttemptID: "attempt_a", WaitType: WaitType("old"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newData, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_atomic_discovery", CapabilityID: "cap_a", AttemptID: "attempt_a", WaitType: WaitType("new"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if err := tx.PutTimer(ctx, timerKey, dueAt, oldData); err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, indexKey, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(indexKey))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &replacingTimerReadStore{Store: raw, timerKey: timerKey, replacement: newData, dueAt: dueAt}
+	store := NewExecutionStore(wrapped)
+	due, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(due) != 1 {
+		t.Fatalf("discovered %d timers, want 1", len(due))
+	}
+	payload, err := DecodeWaitTimer(due[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.WaitType != WaitType("new") {
+		t.Fatalf("returned stale timer payload wait type %q, want %q", payload.WaitType, "new")
 	}
 }

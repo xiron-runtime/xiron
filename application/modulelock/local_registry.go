@@ -66,17 +66,35 @@ type localModuleManifest struct {
 	Metadata struct {
 		Name string `json:"name"`
 		Version string `json:"version"`
+		Description string `json:"description,omitempty"`
+		License string `json:"license,omitempty"`
 	} `json:"metadata"`
-	Dependencies map[string]string `json:"dependencies"`
+	Types string `json:"types,omitempty"`
+	DefaultExecutor string `json:"defaultExecutor,omitempty"`
+	Dependencies map[string]string `json:"dependencies,omitempty"`
+	Exports map[string]struct {
+		Input json.RawMessage `json:"input"`
+		Output json.RawMessage `json:"output"`
+		Executor string `json:"executor,omitempty"`
+		Operation string `json:"operation,omitempty"`
+	} `json:"exports"`
 	Executors map[string]struct {
+		Source string `json:"source,omitempty"`
+		Build json.RawMessage `json:"build,omitempty"`
+		Artifact string `json:"artifact,omitempty"`
 		Artifacts map[string]struct {
 			Path string `json:"path"`
 			SHA256 string `json:"sha256"`
-		} `json:"artifacts"`
+			WASIABI string `json:"wasiAbi,omitempty"`
+		} `json:"artifacts,omitempty"`
+		Launcher json.RawMessage `json:"launcher,omitempty"`
 		Runtime struct {
 			Kind string `json:"kind"`
 			Protocol string `json:"protocol"`
-		} `json:"runtime"`
+			Transport string `json:"transport"`
+			Entrypoint string `json:"entrypoint"`
+		} `json:"runtime,omitempty"`
+		Environment map[string]string `json:"environment,omitempty"`
 	} `json:"executors"`
 }
 

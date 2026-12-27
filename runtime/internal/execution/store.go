@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2380,6 +2381,49 @@ func (s *ExecutionStore) ClaimWaitTimerFenced(ctx context.Context, key, owner st
 			}
 		}
 		var err error
+		claimed, err = tx.ClaimTimer(ctx, key, owner, lease)
+		return err
+	})
+	return claimed, err
+}
+
+// ClaimWaitTimerExpectedFenced claims a timer only if its payload still matches
+// the generation observed during due-timer discovery. The comparison and claim
+// share one timer transaction, preventing a delayed poller from claiming a
+// replacement timer and processing it with stale payload data.
+func (s *ExecutionStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, runtimeOwnerID string, revision uint64) (bool, error) {
+	if err := validateRuntimeFence(runtimeOwnerID, revision); err != nil {
+		return false, err
+	}
+	if key == "" {
+		return false, fmt.Errorf("wait timer key is required")
+	}
+	if owner == "" {
+		return false, storage.ErrTimerOwnerEmpty
+	}
+	if lease <= 0 {
+		return false, fmt.Errorf("wait timer lease must be positive")
+	}
+	if len(expectedData) == 0 {
+		return false, fmt.Errorf("expected wait timer payload is required")
+	}
+	claimed := false
+	err := s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if revision != 0 {
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil {
+				return err
+			}
+		}
+		current, err := tx.GetTimer(ctx, key)
+		if errors.Is(err, storage.ErrTimerNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read wait timer %s before claim: %w", key, err)
+		}
+		if !bytes.Equal(current, expectedData) {
+			return nil
+		}
 		claimed, err = tx.ClaimTimer(ctx, key, owner, lease)
 		return err
 	})

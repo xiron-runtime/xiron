@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -1141,5 +1142,72 @@ func TestTwoPollersWithStaleTimerLeaseCommitOneResume(t *testing.T) {
 	}
 	if intents[0].CapabilityID != "cap" || intents[0].AttemptID != secondExec.AttemptID {
 		t.Fatalf("dispatch intent = %+v, want cap at resumed attempt %q", intents[0], secondExec.AttemptID)
+	}
+}
+
+
+type replacingBeforeClaimWaitStore struct {
+	WaitStore
+	raw         storage.Store
+	timerKey    string
+	replacement []byte
+	dueAt       time.Time
+	claimed     bool
+}
+
+func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, runtimeOwnerID string, revision uint64) (bool, error) {
+	if key == s.timerKey {
+		if err := s.raw.PutTimer(ctx, key, s.dueAt, s.replacement); err != nil {
+			return false, err
+		}
+	}
+	claimed, err := s.WaitStore.(interface {
+		ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, string, uint64) (bool, error)
+	}).ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, runtimeOwnerID, revision)
+	s.claimed = claimed
+	return claimed, err
+}
+
+func TestPollDueTimersDoesNotClaimReplacementTimerGeneration(t *testing.T) {
+	h := newWaitHarness(t)
+	base := h.waitStore
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := executionmodel.EncodeWaitTimer(executionmodel.WaitTimerPayload{
+		ExecutionID: h.exec.ID, CapabilityID: "cap", AttemptID: h.exec.AttemptID,
+		WaitType: executionmodel.WaitTypeDeadline,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := &replacingBeforeClaimWaitStore{
+		WaitStore: base, raw: h.raw, timerKey: key, replacement: replacement, dueAt: due,
+	}
+	sched.waitStore = wrapper
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil) after generation replacement", count, err)
+	}
+	if wrapper.claimed {
+		t.Fatal("poller claimed a replacement timer using the stale discovered payload")
+	}
+	current, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil {
+		t.Fatalf("replacement timer was removed: %v", err)
+	}
+	if !bytes.Equal(current, replacement) {
+		t.Fatalf("timer payload = %q, want replacement %q (original %q)", current, replacement, original)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
 	}
 }

@@ -17,12 +17,14 @@ import (
 
 func makeInstallFixture(t *testing.T, root, id, version string) (Lock, string) {
 	t.Helper()
-	payload := []byte(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":"@acme/app","version":"1.0.0"},"exports":{"run":{"input":"Input","output":"Output"}},"dependencies":{},"executors":{"core":{"artifacts":{"linux-amd64":{"path":"core","sha256":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"runtime":{"kind":"process","protocol":"xiron/executor/v1","transport":"stdio-json","entrypoint":"core"}}}}`)
+	artifactBytes := []byte("executor bytes")
+	artifactHash := sha256.Sum256(artifactBytes)
+	payload := []byte(fmt.Sprintf(`{"apiVersion":"xiron/module/v1","kind":"module","metadata":{"name":"@acme/app","version":"1.0.0"},"exports":{"run":{"input":"Input","output":"Output"}},"dependencies":{},"executors":{"core":{"artifacts":{"linux-amd64":{"path":"bin/core","sha256":"sha256:%s"}},"runtime":{"kind":"process","protocol":"xiron/executor/v1","transport":"stdio-json","entrypoint":"core"}}}}`, hex.EncodeToString(artifactHash[:])))
 	manifestHash := sha256.Sum256(payload)
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
-	for name, body := range map[string][]byte{LocalManifestFile: payload, "bin/core": []byte("executor bytes")} {
+	for name, body := range map[string][]byte{LocalManifestFile: payload, "bin/core": artifactBytes} {
 		if err := tw.WriteHeader(&tar.Header{Name:name, Mode:0o644, Size:int64(len(body)), Typeflag:tar.TypeReg}); err != nil { t.Fatal(err) }
 		if _, err := tw.Write(body); err != nil { t.Fatal(err) }
 	}
@@ -32,7 +34,7 @@ func makeInstallFixture(t *testing.T, root, id, version string) (Lock, string) {
 	if err := os.WriteFile(archivePath, archive.Bytes(), 0o644); err != nil { t.Fatal(err) }
 	archiveHash := sha256.Sum256(archive.Bytes())
 	lock := New()
-	lock.Modules[id] = Module{Requested:"1.0.0", Version:version, Source:Source{Type:"local",Identity:"local:test/@acme/app@1.0.0"}, Archive:Digest{SHA256:"sha256:"+hex.EncodeToString(archiveHash[:])}, Manifest:Digest{SHA256:"sha256:"+hex.EncodeToString(manifestHash[:])}, Dependencies:map[string]string{}, Executors:map[string]Executor{"core":{Protocol:"xiron/executor/v1",Runtime:"process",Artifacts:map[string]string{"linux-amd64":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}
+	lock.Modules[id] = Module{Requested:"1.0.0", Version:version, Source:Source{Type:"local",Identity:"local:test/@acme/app@1.0.0"}, Archive:Digest{SHA256:"sha256:"+hex.EncodeToString(archiveHash[:])}, Manifest:Digest{SHA256:"sha256:"+hex.EncodeToString(manifestHash[:])}, Dependencies:map[string]string{}, Executors:map[string]Executor{"core":{Protocol:"xiron/executor/v1",Runtime:"process",Artifacts:map[string]string{"linux-amd64":"sha256:"+hex.EncodeToString(artifactHash[:])}}}}
 	return lock, archivePath
 }
 

@@ -64,22 +64,38 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 	t.Run("bounded ordered prefix listing", func(t *testing.T) {
 		store := open(t)
 		lister, ok := store.(storage.PrefixLister)
-		if !ok { t.Fatal("store does not implement storage.PrefixLister") }
+		if !ok {
+			t.Fatal("store does not implement storage.PrefixLister")
+		}
 		ctx := context.Background()
 		prefix := mustPrefix(t, "page", "items")
 		for _, suffix := range []string{"d", "a", "c", "b"} {
-			if err := store.Put(ctx, prefix+suffix, []byte(suffix)); err != nil { t.Fatalf("put %s: %v", suffix, err) }
+			if err := store.Put(ctx, prefix+suffix, []byte(suffix)); err != nil {
+				t.Fatalf("put %s: %v", suffix, err)
+			}
 		}
 		first, err := lister.ListAfter(ctx, prefix, "", 2)
-		if err != nil { t.Fatalf("first page: %v", err) }
-		if want := []string{prefix+"a", prefix+"b"}; !reflect.DeepEqual(first, want) { t.Fatalf("first page = %v, want %v", first, want) }
+		if err != nil {
+			t.Fatalf("first page: %v", err)
+		}
+		if want := []string{prefix + "a", prefix + "b"}; !reflect.DeepEqual(first, want) {
+			t.Fatalf("first page = %v, want %v", first, want)
+		}
 		second, err := lister.ListAfter(ctx, prefix, first[len(first)-1], 2)
-		if err != nil { t.Fatalf("second page: %v", err) }
-		if want := []string{prefix+"c", prefix+"d"}; !reflect.DeepEqual(second, want) { t.Fatalf("second page = %v, want %v", second, want) }
+		if err != nil {
+			t.Fatalf("second page: %v", err)
+		}
+		if want := []string{prefix + "c", prefix + "d"}; !reflect.DeepEqual(second, want) {
+			t.Fatalf("second page = %v, want %v", second, want)
+		}
 		empty, err := lister.ListAfter(ctx, prefix, second[len(second)-1], 2)
-		if err != nil || len(empty) != 0 { t.Fatalf("exhausted page = %v, %v; want empty", empty, err) }
+		if err != nil || len(empty) != 0 {
+			t.Fatalf("exhausted page = %v, %v; want empty", empty, err)
+		}
 		zero, err := lister.ListAfter(ctx, prefix, "", 0)
-		if err != nil || len(zero) != 0 { t.Fatalf("zero-limit page = %v, %v; want empty", zero, err) }
+		if err != nil || len(zero) != 0 {
+			t.Fatalf("zero-limit page = %v, %v; want empty", zero, err)
+		}
 	})
 
 	t.Run("transaction commits", func(t *testing.T) {

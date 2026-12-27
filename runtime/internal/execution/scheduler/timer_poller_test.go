@@ -635,7 +635,7 @@ type staleCleanupLeaseLossStore struct {
 	deletes int
 }
 
-func (s *staleCleanupLeaseLossStore) DeleteWaitTimerOwnedFenced(_ context.Context, _, _, _ string, _ uint64) (bool, error) {
+func (s *staleCleanupLeaseLossStore) DeleteWaitTimerOwnedBeforeFenced(_ context.Context, _, _ string, _ time.Time, _, _ string, _ uint64) (bool, error) {
 	s.deletes++
 	return false, nil
 }

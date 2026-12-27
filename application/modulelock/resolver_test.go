@@ -1,0 +1,125 @@
+package modulelock
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+)
+
+type candidateCatalog map[string][]Candidate
+
+func (c candidateCatalog) Candidates(_ context.Context, id string) ([]Candidate, error) {
+	candidates, ok := c[id]
+	if !ok {
+		return nil, fmt.Errorf("Module %s not found", id)
+	}
+	return candidates, nil
+}
+
+func candidate(version, requested, identity string, dependencies map[string]string) Candidate {
+	module := sampleModule(version, requested)
+	module.Source.Identity = identity
+	module.Dependencies = dependencies
+	return Candidate{Module: module}
+}
+
+func TestResolverSelectsHighestCompatibleTransitiveGraph(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/app": {candidate("1.0.0", "1.0.0", "acme/app", map[string]string{"@acme/lib": "^1.0.0"})},
+		"@acme/lib": {
+			candidate("1.1.0", "^1.0.0", "acme/lib", map[string]string{}),
+			candidate("1.8.0", "^1.0.0", "acme/lib", map[string]string{}),
+			{Module: sampleModule("1.9.0", "^1.0.0"), Yanked: true},
+		},
+	}
+	lock, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "1.0.0"},
+	}, &Project{Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/lib"].Version; got != "1.8.0" {
+		t.Fatalf("selected lib version = %s, want 1.8.0", got)
+	}
+	if lock.Project == nil || lock.Project.Name != "test" {
+		t.Fatal("project identity was not retained")
+	}
+}
+
+func TestResolverBacktracksForTransitiveConstraintConflict(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/app": {candidate("1.0.0", "1.0.0", "acme/app", map[string]string{
+			"@acme/lib": "^1.0.0", "@acme/plugin": "^1.0.0",
+		})},
+		"@acme/lib": {
+			candidate("1.8.0", "^1.0.0", "acme/lib", map[string]string{"@acme/shared": "^2.0.0"}),
+			candidate("1.2.0", "^1.0.0", "acme/lib", map[string]string{"@acme/shared": "^1.0.0"}),
+		},
+		"@acme/plugin": {candidate("1.0.0", "^1.0.0", "acme/plugin", map[string]string{"@acme/shared": "^1.0.0"})},
+		"@acme/shared": {
+			candidate("2.0.0", "^1.0.0 || ^2.0.0", "acme/shared", map[string]string{}),
+			candidate("1.5.0", "^1.0.0 || ^2.0.0", "acme/shared", map[string]string{}),
+		},
+	}
+	lock, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "1.0.0"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/lib"].Version; got != "1.2.0" {
+		t.Fatalf("lib version = %s, want backtracked 1.2.0", got)
+	}
+	if got := lock.Modules["@acme/shared"].Version; got != "1.5.0" {
+		t.Fatalf("shared version = %s, want 1.5.0", got)
+	}
+}
+
+func TestResolverRejectsConflictingImmutableReleaseDigests(t *testing.T) {
+	first := candidate("1.0.0", "^1.0.0", "mirror-a", map[string]string{})
+	second := candidate("1.0.0", "^1.0.0", "mirror-b", map[string]string{})
+	second.Module.Archive.SHA256 = digestB
+	catalog := candidateCatalog{"@acme/app": {first, second}}
+	_, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0"},
+	}, nil)
+	if !errors.Is(err, ErrIntegrityConflict) {
+		t.Fatalf("Resolve error = %v, want integrity conflict", err)
+	}
+}
+
+func TestResolverRequiresExplicitConstraintAndHonorsSourceOverride(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/app": {
+			candidate("1.0.0", "^1.0.0", "mirror-a", map[string]string{}),
+			candidate("1.1.0", "^1.0.0", "mirror-b", map[string]string{}),
+		},
+	}
+	resolver := &Resolver{Provider: catalog}
+	if _, err := resolver.Resolve(context.Background(), map[string]Requirement{"@acme/app": {}}, nil); !errors.Is(err, ErrNoCandidate) {
+		t.Fatalf("empty constraint error = %v", err)
+	}
+	lock, err := resolver.Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0", SourceIdentity: "mirror-a"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Version; got != "1.0.0" {
+		t.Fatalf("selected version = %s, want source-pinned 1.0.0", got)
+	}
+}
+
+func TestResolverRejectsTransitiveCycle(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/a": {candidate("1.0.0", "1.0.0", "a", map[string]string{"@acme/b": "1.0.0"})},
+		"@acme/b": {candidate("1.0.0", "1.0.0", "b", map[string]string{"@acme/a": "1.0.0"})},
+	}
+	_, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/a": {Version: "1.0.0"},
+	}, nil)
+	if !errors.Is(err, ErrDependencyCycle) {
+		t.Fatalf("Resolve error = %v, want dependency cycle", err)
+	}
+}

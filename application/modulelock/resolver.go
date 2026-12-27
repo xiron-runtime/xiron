@@ -1,0 +1,290 @@
+package modulelock
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/Masterminds/semver/v3"
+)
+
+var ErrNoCandidate = errors.New("no Module version satisfies all constraints")
+
+// CandidateProvider returns immutable release metadata for one Module ID.
+// Implementations may use a Registry or a verified local catalog.
+type CandidateProvider interface {
+	Candidates(ctx context.Context, id string) ([]Candidate, error)
+}
+
+// Candidate is one immutable Registry/local release. Yanked releases are
+// excluded from ordinary dependency selection.
+type Candidate struct {
+	Module Module
+	Yanked bool
+}
+
+// Requirement is a user or transitive dependency constraint. SourceIdentity,
+// when set by an explicit source override, restricts candidate selection.
+type Requirement struct {
+	Version       string
+	SourceIdentity string
+}
+
+// Resolver selects a deterministic, constraint-consistent transitive graph.
+// It backtracks when a newer candidate introduces incompatible transitive
+// requirements, rather than producing a partially valid lock.
+type Resolver struct {
+	Provider CandidateProvider
+}
+
+// Resolve computes a complete lock from explicit root requirements. Empty
+// constraints are rejected: Registry imports must never imply latest.
+func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, project *Project) (Lock, error) {
+	if ctx == nil {
+		return Lock{}, errors.New("Module resolution context is nil")
+	}
+	if r == nil || r.Provider == nil {
+		return Lock{}, errors.New("Module candidate provider is required")
+	}
+	if len(roots) == 0 {
+		return Lock{}, errors.New("at least one explicit Module requirement is required")
+	}
+	constraints := make(map[string][]Requirement, len(roots))
+	ids := make([]string, 0, len(roots))
+	for id, requirement := range roots {
+		if err := ValidateID(id); err != nil {
+			return Lock{}, fmt.Errorf("root requirement: %w", err)
+		}
+		requirement.Version = strings.TrimSpace(requirement.Version)
+		if requirement.Version == "" {
+			return Lock{}, fmt.Errorf("%w: %s has no explicit version constraint", ErrNoCandidate, id)
+		}
+		if _, err := semver.NewConstraint(requirement.Version); err != nil {
+			return Lock{}, fmt.Errorf("Module %s has invalid constraint %q: %w", id, requirement.Version, err)
+		}
+		if strings.ContainsAny(requirement.SourceIdentity, "\r\n\x00") {
+			return Lock{}, fmt.Errorf("Module %s has invalid source override", id)
+		}
+		constraints[id] = []Requirement{requirement}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	cache := make(map[string][]Candidate)
+	resolved, err := r.search(ctx, constraints, map[string]Candidate{}, cache)
+	if err != nil {
+		return Lock{}, err
+	}
+	lock := New()
+	lock.Project = project
+	for id, candidate := range resolved {
+		module := candidate.Module
+		module.Requested = combineConstraints(constraints[id])
+		lock.Modules[id] = module
+	}
+	if err := lock.Validate(); err != nil {
+		return Lock{}, fmt.Errorf("resolved Module graph is invalid: %w", err)
+	}
+	return lock, nil
+}
+
+func (r *Resolver) search(
+	ctx context.Context,
+	constraints map[string][]Requirement,
+	selected map[string]Candidate,
+	cache map[string][]Candidate,
+) (map[string]Candidate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for id, candidate := range selected {
+		if !matchesRequirements(candidate, constraints[id]) {
+			return nil, fmt.Errorf("%w: selected %s@%s no longer satisfies accumulated constraints", ErrNoCandidate, id, candidate.Module.Version)
+		}
+	}
+	var nextID string
+	for id := range constraints {
+		if _, ok := selected[id]; !ok && (nextID == "" || id < nextID) {
+			nextID = id
+		}
+	}
+	if nextID == "" {
+		if hasCandidateCycle(selected) {
+			return nil, ErrDependencyCycle
+		}
+		return selected, nil
+	}
+
+	candidates, ok := cache[nextID]
+	if !ok {
+		var err error
+		candidates, err = r.Provider.Candidates(ctx, nextID)
+		if err != nil {
+			return nil, fmt.Errorf("list candidates for %s: %w", nextID, err)
+		}
+		candidates, err = normalizeCandidates(nextID, candidates)
+		if err != nil {
+			return nil, err
+		}
+		cache[nextID] = candidates
+	}
+
+	matching := make([]Candidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.Yanked || !matchesRequirements(candidate, constraints[nextID]) {
+			continue
+		}
+		matching = append(matching, candidate)
+	}
+	if len(matching) == 0 {
+		return nil, fmt.Errorf("%w: %s requires %s", ErrNoCandidate, nextID, combineConstraints(constraints[nextID]))
+	}
+
+	var lastErr error
+	for _, candidate := range matching {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		nextSelected := cloneSelected(selected)
+		nextSelected[nextID] = candidate
+		nextConstraints := cloneConstraints(constraints)
+		for dependency, constraint := range candidate.Module.Dependencies {
+			nextConstraints[dependency] = append(nextConstraints[dependency], Requirement{Version: constraint})
+		}
+		if hasCandidateCycle(nextSelected) {
+			lastErr = ErrDependencyCycle
+			continue
+		}
+		resolved, err := r.search(ctx, nextConstraints, nextSelected, cache)
+		if err == nil {
+			return resolved, nil
+		}
+		if errors.Is(err, ErrIntegrityConflict) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("%w: %s", ErrNoCandidate, nextID)
+}
+
+func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error) {
+	byVersion := make(map[string]Candidate, len(candidates))
+	for _, candidate := range candidates {
+		module := candidate.Module
+		if err := ValidateID(id); err != nil {
+			return nil, err
+		}
+		version, err := semver.StrictNewVersion(module.Version)
+		if err != nil || version.String() != module.Version {
+			return nil, fmt.Errorf("%w: registry returned invalid version %q for %s", ErrInvalidLock, module.Version, id)
+		}
+		if module.Source.Type == "" || module.Source.Identity == "" ||
+			!validDigest(module.Archive.SHA256) || !validDigest(module.Manifest.SHA256) ||
+			module.Dependencies == nil || module.Executors == nil || len(module.Executors) == 0 {
+			return nil, fmt.Errorf("%w: incomplete candidate metadata for %s@%s", ErrInvalidLock, id, module.Version)
+		}
+		if previous, ok := byVersion[module.Version]; ok {
+			if previous.Module.Archive.SHA256 != module.Archive.SHA256 ||
+				previous.Module.Manifest.SHA256 != module.Manifest.SHA256 {
+				return nil, fmt.Errorf("%w: %s@%s", ErrIntegrityConflict, id, module.Version)
+			}
+			if !reflect.DeepEqual(previous.Module.Dependencies, module.Dependencies) ||
+				!reflect.DeepEqual(previous.Module.Executors, module.Executors) {
+				return nil, fmt.Errorf("%w: inconsistent immutable metadata for %s@%s", ErrIntegrityConflict, id, module.Version)
+			}
+			if module.Source.Identity < previous.Module.Source.Identity {
+				byVersion[module.Version] = candidate
+			}
+			continue
+		}
+		byVersion[module.Version] = candidate
+	}
+	result := make([]Candidate, 0, len(byVersion))
+	for _, candidate := range byVersion {
+		result = append(result, candidate)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		left, _ := semver.StrictNewVersion(result[i].Module.Version)
+		right, _ := semver.StrictNewVersion(result[j].Module.Version)
+		return left.GreaterThan(right)
+	})
+	return result, nil
+}
+
+func matchesRequirements(candidate Candidate, requirements []Requirement) bool {
+	version, err := semver.StrictNewVersion(candidate.Module.Version)
+	if err != nil {
+		return false
+	}
+	for _, requirement := range requirements {
+		constraint, err := semver.NewConstraint(requirement.Version)
+		if err != nil || !constraint.Check(version) {
+			return false
+		}
+		if requirement.SourceIdentity != "" && candidate.Module.Source.Identity != requirement.SourceIdentity {
+			return false
+		}
+	}
+	return true
+}
+
+func combineConstraints(requirements []Requirement) string {
+	values := make([]string, 0, len(requirements))
+	for _, requirement := range requirements {
+		values = append(values, requirement.Version)
+	}
+	sort.Strings(values)
+	return strings.Join(values, ", ")
+}
+
+func cloneSelected(source map[string]Candidate) map[string]Candidate {
+	result := make(map[string]Candidate, len(source)+1)
+	for id, candidate := range source {
+		result[id] = candidate
+	}
+	return result
+}
+
+func cloneConstraints(source map[string][]Requirement) map[string][]Requirement {
+	result := make(map[string][]Requirement, len(source)+1)
+	for id, requirements := range source {
+		result[id] = append([]Requirement(nil), requirements...)
+	}
+	return result
+}
+
+func hasCandidateCycle(selected map[string]Candidate) bool {
+	state := make(map[string]uint8, len(selected))
+	var visit func(string) bool
+	visit = func(id string) bool {
+		if state[id] == 1 {
+			return true
+		}
+		if state[id] == 2 {
+			return false
+		}
+		state[id] = 1
+		for dependency := range selected[id].Module.Dependencies {
+			if _, exists := selected[dependency]; exists && visit(dependency) {
+				return true
+			}
+		}
+		state[id] = 2
+		return false
+	}
+	for id := range selected {
+		if visit(id) {
+			return true
+		}
+	}
+	return false
+}

@@ -1604,6 +1604,30 @@ func WaitTimerKey(executionID, capabilityID, attemptID shared.ID) (string, error
 	return storage.TimerKey(string(executionID), string(capabilityID), string(attemptID))
 }
 
+// clearWaitTimersForExecutionInTx removes every timer and due-index entry
+// owned by an execution. Terminal snapshots are authoritative: a timer that
+// survives completion can otherwise be rediscovered after restart and keep
+// stale wait work alive indefinitely.
+func clearWaitTimersForExecutionInTx(ctx context.Context, tx storage.TimerTx, executionID shared.ID) error {
+	prefix, err := storage.TimerPrefixForExecution(string(executionID))
+	if err != nil {
+		return fmt.Errorf("prefix wait timers for execution %s: %w", executionID, err)
+	}
+	keys, err := tx.ListTimers(ctx, prefix)
+	if err != nil {
+		return fmt.Errorf("list wait timers for terminal execution %s: %w", executionID, err)
+	}
+	for _, key := range keys {
+		if err := tx.DeleteTimer(ctx, key); err != nil {
+			return fmt.Errorf("delete wait timer %s for terminal execution %s: %w", key, executionID, err)
+		}
+		if err := deleteWaitDueIndexInTx(ctx, tx, key); err != nil {
+			return fmt.Errorf("delete wait due index for terminal execution %s: %w", executionID, err)
+		}
+	}
+	return nil
+}
+
 // WaitTimerPayload is the opaque payload stored with a wait timer. The
 // execution snapshot remains authoritative; this record only identifies which
 // capability a due timer should wake.
@@ -1935,7 +1959,10 @@ func (s *ExecutionStore) SaveWaitTransition(ctx context.Context, req WaitTransit
 			return err
 		}
 		if execution.IsTerminal() {
-			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID); err != nil {
+				return err
+			}
+			return clearWaitTimersForExecutionInTx(ctx, tx, execution.ID)
 		}
 		return nil
 	})

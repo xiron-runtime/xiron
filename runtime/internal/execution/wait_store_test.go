@@ -197,6 +197,49 @@ func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID sh
 	return key
 }
 
+func TestSaveTerminalWaitTransitionClearsAllWaitTimersAndDueIndexes(t *testing.T) {
+	ctx := context.Background()
+	capabilityID := shared.ID("cap_a")
+	attemptID := shared.NewID("attempt_")
+	store, exec, raw := newStoredWaitExecution(t, capabilityID)
+	makeRunning(t, exec, capabilityID)
+	dueAt := time.Now().UTC().Add(time.Hour)
+	if err := exec.EnterWait(capabilityID, signalWaitSpec(&dueAt, WaitDeadlinePolicyFail)); err != nil {
+		t.Fatalf("EnterWait: %v", err)
+	}
+	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: exec.ID, CapabilityID: capabilityID, AttemptID: attemptID})
+	if err != nil {
+		t.Fatalf("EncodeWaitTimer: %v", err)
+	}
+	keyA, writeA := waitTimerFixture(t, exec, capabilityID, attemptID, dueAt, payload)
+	keyB, writeB := waitTimerFixture(t, exec, shared.ID("cap_b"), shared.NewID("attempt_"), dueAt.Add(time.Minute), payload)
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec, Effects: WaitEffects{PutTimers: []WaitTimerWrite{writeA, writeB}}}); err != nil {
+		t.Fatalf("persist wait timers: %v", err)
+	}
+	if !exec.MarkCompleted() {
+		t.Fatal("MarkCompleted returned false")
+	}
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: exec}); err != nil {
+		t.Fatalf("persist terminal transition: %v", err)
+	}
+	keys, err := raw.ListTimers(ctx, "timers/"+string(exec.ID)+"/")
+	if err != nil {
+		t.Fatalf("ListTimers: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("terminal execution retained timers: %v", keys)
+	}
+	for _, key := range []string{keyA, keyB} {
+		lookup, err := storage.WaitDueLookupKey(key)
+		if err != nil {
+			t.Fatalf("WaitDueLookupKey: %v", err)
+		}
+		if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("terminal execution retained due lookup %s: %v", lookup, err)
+		}
+	}
+}
+
 func TestSaveWaitTransitionCommitsAllEffects(t *testing.T) {
 	ctx := context.Background()
 	capabilityID := shared.ID("cap_a")

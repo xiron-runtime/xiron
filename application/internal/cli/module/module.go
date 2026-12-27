@@ -91,4 +91,3 @@ func projectLockPath(projectRoot, configured string) string {
 	}
 	return filepath.Join(projectRoot, configured)
 }
-

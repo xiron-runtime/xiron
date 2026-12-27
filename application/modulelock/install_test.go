@@ -46,16 +46,16 @@ func makeInstallFixture(t *testing.T, root, id, version string) (Lock, string) {
 	archiveHash := sha256.Sum256(archive.Bytes())
 	lock := New()
 	lock.Modules[id] = Module{
-		Requested: "1.0.0",
-		Version: version,
-		Source: Source{Type: "local", Identity: "local:test/@acme/app@1.0.0"},
-		Archive: Digest{SHA256: "sha256:" + hex.EncodeToString(archiveHash[:])},
-		Manifest: Digest{SHA256: "sha256:" + hex.EncodeToString(manifestHash[:])},
+		Requested:    "1.0.0",
+		Version:      version,
+		Source:       Source{Type: "local", Identity: "local:test/@acme/app@1.0.0"},
+		Archive:      Digest{SHA256: "sha256:" + hex.EncodeToString(archiveHash[:])},
+		Manifest:     Digest{SHA256: "sha256:" + hex.EncodeToString(manifestHash[:])},
 		Dependencies: map[string]string{},
 		Executors: map[string]Executor{
 			"core": {
-				Protocol: "xiron/executor/v1",
-				Runtime: "process",
+				Protocol:  "xiron/executor/v1",
+				Runtime:   "process",
 				Artifacts: map[string]string{"linux-amd64": "sha256:" + hex.EncodeToString(artifactHash[:])},
 			},
 		},
@@ -143,7 +143,7 @@ func TestInstallLockedDetectsCorruptExistingExecutorArtifact(t *testing.T) {
 	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
 	options := InstallOptions{
 		ArchivePath: archive,
-		CASRoot: filepath.Join(root, "cas"),
+		CASRoot:     filepath.Join(root, "cas"),
 		InstallRoot: filepath.Join(root, "modules"),
 	}
 	installed, _, err := InstallLocked(context.Background(), lock, "@acme/app", options)

@@ -49,7 +49,7 @@ func TestInstallLockedFromLocalRegistriesPreflightsMissingRegistry(t *testing.T)
 		return module
 	}()
 	_, err := InstallLockedFromLocalRegistries(context.Background(), lock, InstallOptions{
-		CASRoot: filepath.Join(t.TempDir(), "cas"),
+		CASRoot:     filepath.Join(t.TempDir(), "cas"),
 		InstallRoot: filepath.Join(t.TempDir(), "modules"),
 	})
 	if err == nil {

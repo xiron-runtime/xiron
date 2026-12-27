@@ -117,7 +117,7 @@ func TestLocalRegistryHonorsCanceledContext(t *testing.T) {
 
 func TestLocalRegistryRejectsUnsafeArtifactMetadata(t *testing.T) {
 	tests := []struct {
-		name string
+		name    string
 		replace func(string) string
 	}{
 		{

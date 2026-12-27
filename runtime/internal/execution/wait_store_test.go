@@ -1634,10 +1634,10 @@ func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
 	for _, item := range []struct {
 		key   string
 		dueAt time.Time
-		exec  string
+		exec  shared.ID
 	}{
-		{key: lateKey, dueAt: lateDue, exec: "exec_a"},
-		{key: earlyKey, dueAt: earlyDue, exec: "exec_z"},
+		{key: lateKey, dueAt: lateDue, exec: shared.ID("exec_a")},
+		{key: earlyKey, dueAt: earlyDue, exec: shared.ID("exec_z")},
 	} {
 		payload, err := EncodeWaitTimer(WaitTimerPayload{
 			ExecutionID: item.exec, CapabilityID: "cap_a", AttemptID: "attempt_a", InstanceID: instanceID,

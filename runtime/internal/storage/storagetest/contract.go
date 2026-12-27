@@ -538,7 +538,9 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		store := open(t)
 		ctx := context.Background()
 		for _, key := range []string{"timers/page/01", "timers/page/02", "timers/page/03", "timers/page/04", "timers/page/05"} {
-			if err := store.PutTimer(ctx, key, time.Now(), []byte(key)); err != nil { t.Fatalf("put %s: %v", key, err) }
+			if err := store.PutTimer(ctx, key, time.Now(), []byte(key)); err != nil {
+				t.Fatalf("put %s: %v", key, err)
+			}
 		}
 		err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
 			lister, ok := tx.(storage.TimerPrefixLister)
@@ -561,7 +563,9 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 				return err
 			}
 			second, err := lister.ListTimersAfter(ctx, "timers/page/", cursor, 2)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			if len(second) != 2 || second[0] != "timers/page/03" || second[1] != "timers/page/04" {
 				t.Fatalf("second page after deletion = %v", second)
 			}

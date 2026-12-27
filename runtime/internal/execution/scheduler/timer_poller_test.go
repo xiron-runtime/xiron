@@ -272,6 +272,9 @@ func TestPollDueTimersUsesFreshTimeAfterExecutionRead(t *testing.T) {
 	state.WaitUntil = &future
 	snapshot.States["cap"] = state
 	h.exec.Restore(snapshot)
+	if err := h.store.Save(h.ctx, h.exec); err != nil {
+		t.Fatalf("persist future wait deadline: %v", err)
+	}
 
 	sched.executions = &delayedExecutionRepository{
 		ExecutionRepository: sched.executions,

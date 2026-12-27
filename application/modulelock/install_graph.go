@@ -39,25 +39,39 @@ func InstallLockedGraph(ctx context.Context, lock Lock, options InstallOptions, 
 	if err != nil {
 		return nil, err
 	}
+	archives := make(map[string]string, len(order))
+	for _, id := range order {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		module := lock.Modules[id]
+		archive, err := resolve(ctx, id, module)
+		if err != nil {
+			return nil, fmt.Errorf("resolve locked archive for %s@%s: %w", id, module.Version, err)
+		}
+		if archive == "" {
+			return nil, fmt.Errorf("resolve locked archive for %s@%s: empty archive path", id, module.Version)
+		}
+		archives[id] = archive
+	}
+
 	installed := make([]InstalledModule, 0, len(order))
 	for _, id := range order {
 		if err := ctx.Err(); err != nil {
 			return installed, err
 		}
 		module := lock.Modules[id]
-		archive, err := resolve(ctx, id, module)
-		if err != nil {
-			return installed, fmt.Errorf("resolve locked archive for %s@%s: %w", id, module.Version, err)
-		}
 		path, reused, err := InstallLocked(ctx, lock, id, InstallOptions{
-			ArchivePath: archive,
-			CASRoot: options.CASRoot,
+			ArchivePath: archives[id],
+			CASRoot:     options.CASRoot,
 			InstallRoot: options.InstallRoot,
 		})
 		if err != nil {
 			return installed, fmt.Errorf("install locked Module %s@%s: %w", id, module.Version, err)
 		}
-		installed = append(installed, InstalledModule{ID:id, Version:module.Version, Path:path, Reused:reused})
+		installed = append(installed, InstalledModule{
+			ID: id, Version: module.Version, Path: path, Reused: reused,
+		})
 	}
 	return installed, nil
 }

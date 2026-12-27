@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -237,6 +238,60 @@ func TestPollDueTimersReclaimsExpiredClaimAndResumes(t *testing.T) {
 	}
 	if _, err := h.raw.Get(h.ctx, lookupKey); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("reverse lookup error = %v, want not found", err)
+	}
+}
+
+type delayedExecutionRepository struct {
+	contracts.ExecutionRepository
+	delay time.Duration
+}
+
+func (r *delayedExecutionRepository) Get(ctx context.Context, id core.ID) (*executionmodel.Execution, error) {
+	timer := time.NewTimer(r.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return r.ExecutionRepository.Get(ctx, id)
+	}
+}
+
+// A wait deadline can expire while the poller is loading the execution. The
+// transition must evaluate the snapshot against fresh time, not the timestamp
+// captured before claim and storage I/O.
+func TestPollDueTimersUsesFreshTimeAfterExecutionRead(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+
+	future := time.Now().UTC().Add(20 * time.Millisecond)
+	snapshot := h.exec.Snapshot()
+	state := snapshot.States["cap"]
+	state.WaitUntil = &future
+	snapshot.States["cap"] = state
+	h.exec.Restore(snapshot)
+
+	sched.executions = &delayedExecutionRepository{
+		ExecutionRepository: sched.executions,
+		delay:               40 * time.Millisecond,
+	}
+	ready, err := h.bus.SubscribeExecution(h.exec.ID, 8)
+	if err != nil {
+		t.Fatalf("SubscribeExecution: %v", err)
+	}
+	defer func() { _ = ready.Close() }()
+
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 1 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status = %s, want ready after deadline elapsed during read", state.Status)
+	}
+	if evt := expectReadyEvent(t, ready); evt.Type != event.CapabilityReady {
+		t.Fatalf("published event = %s, want %s", evt.Type, event.CapabilityReady)
 	}
 }
 

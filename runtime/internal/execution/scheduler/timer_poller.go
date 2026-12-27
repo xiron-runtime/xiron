@@ -137,6 +137,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	}
 	var outcome dueTimerOutcome
 	err = execution.RunTransition(func() error {
+		// Evaluate deadlines at the transition boundary: discovery, claim renewal,
+		// and execution loading can all take long enough for a deadline to elapse.
+		transitionNow := time.Now().UTC()
 		state := execution.CapabilityState(payload.CapabilityID)
 		if state.Status != executionmodel.CapabilityWaiting && state.Status != executionmodel.CapabilityRetryWait {
 			// The capability is no longer waiting, so this timer can never wake it.
@@ -155,7 +158,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 			if state.NextAttemptAt == nil {
 				return s.discardClaimedTimer(ctx, timer.Key, owner)
 			}
-			if state.NextAttemptAt.After(now) {
+			if state.NextAttemptAt.After(transitionNow) {
 				slog.Warn("due wait timer belongs to a retry whose next attempt is in the future; leaving timer intact",
 					slog.String("execution_id", string(payload.ExecutionID)),
 					slog.String("capability_id", string(payload.CapabilityID)),
@@ -175,7 +178,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				// The wait has no deadline, so no timer should exist; this one is stale.
 				return s.discardClaimedTimer(ctx, timer.Key, owner)
 			}
-			if state.WaitUntil.After(now) {
+			if state.WaitUntil.After(transitionNow) {
 				// The snapshot still needs a timer for a future deadline, and this
 				// entry cannot be proven to be a different, stale one. Deleting it
 				// would strip the wait of the timer it still needs, so leave it in
@@ -197,7 +200,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				publish = func() error { return s.publishReady(ctx, execution, payload.CapabilityID) }
 				needsIntent = true
 			case executionmodel.WaitTypeSignal:
-				policy, err := execution.ExpireWait(payload.CapabilityID, now)
+				policy, err := execution.ExpireWait(payload.CapabilityID, transitionNow)
 				if err != nil {
 					return err
 				}

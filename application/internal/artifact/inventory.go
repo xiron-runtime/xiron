@@ -63,7 +63,19 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
 		return nil, fmt.Errorf("%w: CAS object namespace is not a real directory", ErrManifestInvalid)
 	}
-	entries, err := os.ReadDir(root)
+	namespace, err := os.Open(root)
+	if err != nil {
+		return nil, fmt.Errorf("open CAS object namespace: %w", err)
+	}
+	defer namespace.Close()
+	openedRootInfo, err := namespace.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat CAS object namespace: %w", err)
+	}
+	if !openedRootInfo.IsDir() || !os.SameFile(rootInfo, openedRootInfo) {
+		return nil, fmt.Errorf("%w: CAS object namespace changed while opening", ErrManifestInvalid)
+	}
+	entries, err := namespace.ReadDir(-1)
 	if err != nil {
 		return nil, fmt.Errorf("read CAS object namespace: %w", err)
 	}
@@ -86,12 +98,12 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 		}
 		if info.Digest == "" {
 			info.Reason = "entry name is not a canonical SHA-256 digest"
-		} else if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
-			info.Reason = "object is not a regular file"
 		} else {
 			fileInfo, statErr := entry.Info()
 			if statErr != nil {
 				info.Reason = statErr.Error()
+			} else if fileInfo.Mode()&os.ModeSymlink != 0 || !fileInfo.Mode().IsRegular() {
+				info.Reason = "object is not a regular file"
 			} else {
 				info.Size = fileInfo.Size()
 				actual, hashErr := digestRegularFileContext(ctx, path, fileInfo)

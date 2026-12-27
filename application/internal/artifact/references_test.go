@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -267,7 +268,6 @@ func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
 		t.Fatalf("read replaced reference error = %v, want ErrManifestInvalid", err)
 	}
 }
-
 
 func TestReadObjectReferenceRejectsOversizedMetadata(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oversized.json")

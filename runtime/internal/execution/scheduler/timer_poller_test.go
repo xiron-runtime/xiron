@@ -183,6 +183,63 @@ func TestDiscardClaimedTimerPreservesExpiredLease(t *testing.T) {
 	}
 }
 
+// TestPollDueTimersReclaimsExpiredClaimAndResumes proves a timer preserved
+// after lease loss remains discoverable and can be claimed by a new poller.
+func TestPollDueTimersReclaimsExpiredClaimAndResumes(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
+	if err != nil {
+		t.Fatalf("WaitDueKey: %v", err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatalf("WaitDueLookupKey: %v", err)
+	}
+
+	staleOwner, err := newTimerOwnerToken()
+	if err != nil {
+		t.Fatalf("newTimerOwnerToken: %v", err)
+	}
+	claimed, err := h.waitStore.ClaimWaitTimerFenced(h.ctx, key, staleOwner, time.Millisecond, "", 0)
+	if err != nil || !claimed {
+		t.Fatalf("stale claim = (%v, %v), want (true, nil)", claimed, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	ready, err := h.bus.SubscribeExecution(h.exec.ID, 8)
+	if err != nil {
+		t.Fatalf("SubscribeExecution: %v", err)
+	}
+	defer func() { _ = ready.Close() }()
+
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 1 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status = %s, want ready", state.Status)
+	}
+	if evt := expectReadyEvent(t, ready); evt.Type != event.CapabilityReady {
+		t.Fatalf("published event = %s, want %s", evt.Type, event.CapabilityReady)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); !errors.Is(err, storage.ErrTimerNotFound) {
+		t.Fatalf("reclaimed timer lookup error = %v, want timer not found", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("due index lookup error = %v, want not found", err)
+	}
+	if _, err := h.raw.Get(h.ctx, lookupKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reverse lookup error = %v, want not found", err)
+	}
+}
+
 func TestPollDueTimersResumesElapsedTimer(t *testing.T) {
 	h := newWaitHarness(t)
 	capture := &fencingCaptureStore{ExecutionStore: h.store}

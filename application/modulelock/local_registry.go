@@ -196,8 +196,21 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 			if len(raw.Artifacts) == 0 {
 				return nil, fmt.Errorf("%w: local Module %s@%s Executor %s has no packaged artifacts", ErrInvalidLock, id, version, executorID)
 			}
+			if raw.Runtime.Protocol != "xiron/executor/v1" ||
+				(raw.Runtime.Kind != "process" && raw.Runtime.Kind != "wasm") ||
+				(raw.Runtime.Transport != "stdio-json" && raw.Runtime.Transport != "grpc") ||
+				raw.Runtime.Entrypoint == "" ||
+				(raw.Runtime.Kind == "wasm" && raw.Runtime.Transport != "stdio-json") ||
+				(raw.Runtime.Transport == "grpc" && raw.Runtime.Kind != "process") {
+				return nil, fmt.Errorf("%w: local Module %s@%s Executor %s has invalid runtime contract", ErrInvalidLock, id, version, executorID)
+			}
 			artifacts := make(map[string]string, len(raw.Artifacts))
 			for target, artifact := range raw.Artifacts {
+				if !targetPattern.MatchString(target) || !validDigest(artifact.SHA256) ||
+					artifact.Path == "" || strings.Contains(artifact.Path, "\\") ||
+					strings.HasPrefix(artifact.Path, "/") || !filepath.IsLocal(filepath.FromSlash(artifact.Path)) {
+					return nil, fmt.Errorf("%w: local Module %s@%s Executor %s has invalid artifact %q", ErrInvalidLock, id, version, executorID, target)
+				}
 				artifacts[target] = artifact.SHA256
 			}
 			module.Executors[executorID] = Executor{Protocol: raw.Runtime.Protocol, Runtime: raw.Runtime.Kind, Artifacts: artifacts}

@@ -251,7 +251,11 @@ func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("deleted execution retained due lookup %s: %v", lookup, err)
 	}
-	ready, err := raw.List(ctx, dispatchReadyExecutionPrefix(exec.ID))
+	readyPrefix, err := storage.Prefix("dispatch_ready", string(exec.ID))
+	if err != nil {
+		t.Fatalf("dispatch ready prefix: %v", err)
+	}
+	ready, err := raw.List(ctx, readyPrefix)
 	if err != nil {
 		t.Fatalf("list ready dispatch index: %v", err)
 	}

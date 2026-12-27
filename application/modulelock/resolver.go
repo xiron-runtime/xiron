@@ -24,6 +24,7 @@ type CandidateProvider interface {
 type Candidate struct {
 	Module   Module
 	Yanked   bool
+	// Priority follows configured source order; lower values are preferred.
 	Priority int
 }
 

@@ -228,3 +228,13 @@ func TestReadAcceptsRepositoryV1SchemaFixture(t *testing.T) {
 		t.Fatalf("fixture modules = %d, want 1", len(lock.Modules))
 	}
 }
+
+func TestValidateRejectsMissingRequestedConstraint(t *testing.T) {
+	lock := sampleLock()
+	module := lock.Modules["@acme/leaf"]
+	module.Requested = ""
+	lock.Modules["@acme/leaf"] = module
+	if err := lock.Validate(); err == nil {
+		t.Fatal("lock entry without requested constraint was accepted")
+	}
+}

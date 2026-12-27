@@ -121,6 +121,9 @@ func (l Lock) Validate() error {
 		if err != nil || version.String() != module.Version {
 			return fmt.Errorf("%w: %s has invalid exact version %q", ErrInvalidLock, id, module.Version)
 		}
+		if strings.TrimSpace(module.Requested) == "" {
+			return fmt.Errorf("%w: %s has no requested version constraint", ErrInvalidLock, id)
+		}
 		constraint, err := semver.NewConstraint(module.Requested)
 		if err != nil {
 			return fmt.Errorf("%w: %s has invalid requested constraint %q", ErrInvalidLock, id, module.Requested)

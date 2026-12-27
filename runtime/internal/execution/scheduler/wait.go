@@ -88,6 +88,9 @@ type WaitStore interface {
 	// timer-presence inspection. The poller consults snapshot state for deadline
 	// semantics rather than relying on this list as proof of a future deadline.
 	WaitTimerKeys(ctx context.Context, executionID core.ID, capabilityID core.ID) ([]string, error)
+	// DeleteWaitTimerOwnedBeforeFenced removes a timer and its due index only while
+	// the claimant's lease and the runtime-owner fence are both still valid.
+	DeleteWaitTimerOwnedBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error)
 	GetSignalDelivery(ctx context.Context, executionID core.ID, deliveryID string) (*executionmodel.SignalDelivery, error)
 	Reload(ctx context.Context, executionID core.ID) (*executionmodel.Execution, error)
 }

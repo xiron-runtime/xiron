@@ -312,21 +312,8 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 // error.
 func (s *Scheduler) discardClaimedTimer(ctx context.Context, key, owner string) error {
 	runtimeOwnerID, revision := s.runtimeOwnerFence()
-	if leaseAware, ok := s.waitStore.(interface {
-		DeleteWaitTimerOwnedBeforeFenced(context.Context, string, string, time.Time, string, uint64) (bool, error)
-	}); ok {
-		// Cleanup is only valid while this claim is still live. A delayed worker
-		// must leave the timer indexed so another poller can reclaim it.
-		_, err := leaseAware.DeleteWaitTimerOwnedBeforeFenced(ctx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
-		if err != nil {
-			return fmt.Errorf("discard claimed wait timer %s: %w", key, err)
-		}
-		return nil
-	}
-	// Custom WaitStore implementations predating the lease-aware cleanup
-	// contract retain their existing behavior; the durable ExecutionStore
-	// always takes the lease-aware branch above.
-	if _, err := s.waitStore.DeleteWaitTimerOwnedFenced(ctx, key, owner, runtimeOwnerID, revision); err != nil {
+	_, err := s.waitStore.DeleteWaitTimerOwnedBeforeFenced(ctx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
+	if err != nil {
 		return fmt.Errorf("discard claimed wait timer %s: %w", key, err)
 	}
 	return nil

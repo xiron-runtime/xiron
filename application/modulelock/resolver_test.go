@@ -163,8 +163,8 @@ func TestResolverTreatsAnyNonYankedMirrorAsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := lock.Modules["@acme/app"].Source.Identity; got != "mirror-a" && got != "mirror-b" {
-		t.Fatalf("unexpected selected source identity %q", got)
+	if got := lock.Modules["@acme/app"].Source.Identity; got != "mirror-b" {
+		t.Fatalf("selected source identity = %q, want non-yanked mirror-b", got)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
+	"github.com/xiron-runtime/xiron/application/modulelock"
 	"github.com/xiron-runtime/xiron/application/project"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 )
@@ -243,5 +244,43 @@ func TestResolveFrozenExecutorsUnconfiguredRegistryStillErrors(t *testing.T) {
 				t.Errorf("error = %q, want an unconfigured local registry error", err)
 			}
 		})
+	}
+}
+
+func TestRestoreLockedModulesSkipsProjectsWithoutDependencies(t *testing.T) {
+	if err := restoreLockedModules(context.Background(), t.TempDir(), config.Config{}); err != nil {
+		t.Fatalf("restore without Module dependencies: %v", err)
+	}
+}
+
+func TestRestoreLockedModulesRequiresConsistentLockBeforeRegistryAccess(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Config{Modules: config.ModulesConfig{Dependencies: map[string]string{"@acme/app": "^1.0.0"}}}
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "read project Module lock") {
+		t.Fatalf("missing lock error = %v", err)
+	}
+	lock := modulelock.New()
+	lock.Modules["@acme/app"] = modulelock.Module{
+		Requested: "^1.0.0",
+		Version: "1.2.0",
+		Source: modulelock.Source{Type: "local", Identity: "local:workspace/@acme/app@1.2.0"},
+		Archive: modulelock.Digest{SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Manifest: modulelock.Digest{SHA256: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+		Dependencies: map[string]string{},
+		Executors: map[string]modulelock.Executor{"core": {
+			Protocol: "xiron/executor/v1",
+			Runtime: "process",
+			Artifacts: map[string]string{"linux-amd64": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+		}},
+	}
+	if err := modulelock.WriteFileAtomic(filepath.Join(root, modulelock.FileName), lock); err != nil {
+		t.Fatalf("write fixture lock: %v", err)
+	}
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "no modules.registries") {
+		t.Fatalf("missing registry error = %v", err)
+	}
+	cfg.Modules.Dependencies["@acme/app"] = "^2.0.0"
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "does not satisfy") {
+		t.Fatalf("stale lock error = %v", err)
 	}
 }

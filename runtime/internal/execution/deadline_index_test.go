@@ -357,6 +357,58 @@ func TestAdoptReconcilesReStampedDeadlineAcrossRestarts(t *testing.T) {
 // finding: Adopt indexes a deadline stamped only in memory, while the durable
 // snapshot still carries none. A terminal save has no new key to write, so it
 // must remove the adopted entry using the live execution's deadline.
+func TestAdoptReconcilesLargeStaleDeadlineIndexInPages(t *testing.T) {
+	for backend, open := range indexBackends(t) {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			raw := open(t)
+			store := NewExecutionStore(raw)
+			legacy := indexedExecution(t, "inst_large_adopt", nil)
+			executionKey, err := storage.Key("executions", string(legacy.ID))
+			if err != nil {
+				t.Fatalf("execution key: %v", err)
+			}
+			data, err := marshalExecutionAt(legacy, 3)
+			if err != nil {
+				t.Fatalf("marshal legacy snapshot: %v", err)
+			}
+			if err := raw.Put(ctx, executionKey, data); err != nil {
+				t.Fatalf("write legacy snapshot: %v", err)
+			}
+			const staleCount = 260
+			staleBase := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+			for i := 0; i < staleCount; i++ {
+				staleKey, err := storage.ExecutionDeadlineKey(string(legacy.InstanceID), staleBase.Add(time.Duration(i)*time.Second), string(legacy.ID))
+				if err != nil {
+					t.Fatalf("stale deadline key %d: %v", i, err)
+				}
+				if err := raw.Put(ctx, staleKey, []byte(legacy.ID)); err != nil {
+					t.Fatalf("write stale deadline %d: %v", i, err)
+				}
+			}
+			other := indexedExecution(t, legacy.InstanceID, deadlinePtr(staleBase.Add(24*time.Hour)))
+			if err := store.Add(ctx, other); err != nil {
+				t.Fatalf("Add unrelated execution: %v", err)
+			}
+			current := staleBase.Add(48 * time.Hour)
+			legacy.SetExecutionDeadline(&current)
+			if err := store.Adopt(ctx, legacy); err != nil {
+				t.Fatalf("Adopt: %v", err)
+			}
+			prefix, err := storage.ExecutionDeadlinePrefix(string(legacy.InstanceID))
+			if err != nil {
+				t.Fatalf("deadline prefix: %v", err)
+			}
+			if got := deadlineIndexCount(t, raw, prefix, legacy.ID); got != 1 {
+				t.Fatalf("adopted execution deadline entries = %d, want exactly 1", got)
+			}
+			if got := deadlineIndexCount(t, raw, prefix, other.ID); got != 1 {
+				t.Fatalf("unrelated execution deadline entries = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func TestTerminalSaveRemovesAdoptedDeadlineIndexEntry(t *testing.T) {
 	for backend, open := range indexBackends(t) {
 		t.Run(backend, func(t *testing.T) {

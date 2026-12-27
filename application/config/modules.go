@@ -15,6 +15,12 @@ import (
 type ModulesConfig struct {
 	Dependencies map[string]string `yaml:"dependencies,omitempty" mapstructure:"dependencies"`
 	LocalModules []string          `yaml:"localModules,omitempty" mapstructure:"localModules"`
+	Registries []ModuleRegistry `yaml:"registries,omitempty" mapstructure:"registries"`
+}
+
+type ModuleRegistry struct {
+	Name string `yaml:"name" mapstructure:"name"`
+	Path string `yaml:"path" mapstructure:"path"`
 }
 
 var projectModuleIDPattern = regexp.MustCompile("^@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$")
@@ -36,6 +42,20 @@ func validateModulesConfig(cfg *Config) error {
 		if _, err := semver.NewConstraint(constraint); err != nil {
 			return fmt.Errorf("modules.dependencies[%q]: invalid SemVer constraint %q: %w", id, constraint, err)
 		}
+	}
+	registryNames := make(map[string]struct{}, len(cfg.Modules.Registries))
+	for i, registry := range cfg.Modules.Registries {
+		name := strings.TrimSpace(registry.Name)
+		if name == "" || strings.ContainsAny(name, "/\\") {
+			return fmt.Errorf("modules.registries[%d].name: expected a non-empty registry name", i)
+		}
+		if strings.TrimSpace(registry.Path) == "" {
+			return fmt.Errorf("modules.registries[%d].path: path must not be empty", i)
+		}
+		if _, exists := registryNames[name]; exists {
+			return fmt.Errorf("modules.registries[%d]: duplicate registry name %q", i, name)
+		}
+		registryNames[name] = struct{}{}
 	}
 	seen := make(map[string]struct{}, len(cfg.Modules.LocalModules))
 	for i, root := range cfg.Modules.LocalModules {

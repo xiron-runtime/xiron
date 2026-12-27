@@ -411,6 +411,9 @@ func resolvePaths(cfg *Config, projectDir string) {
 	for i := range cfg.Modules.LocalModules {
 		cfg.Modules.LocalModules[i] = Expand(cfg.Modules.LocalModules[i], projectDir)
 	}
+	for i := range cfg.Modules.Registries {
+		cfg.Modules.Registries[i].Path = Expand(cfg.Modules.Registries[i].Path, projectDir)
+	}
 
 	resolveBuiltinPaths(cfg, projectDir)
 

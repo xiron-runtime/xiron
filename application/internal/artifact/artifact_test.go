@@ -833,3 +833,62 @@ func TestExtractTarGzContextWithLimitsHonorsCancellationBeforeWrites(t *testing.
 		t.Fatalf("cancelled extraction created destination: %v", statErr)
 	}
 }
+
+
+func TestExtractTarGzPreflightRejectsDuplicateAndConflictingPaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []archiveEntry
+	}{
+		{
+			name: "duplicate path",
+			entries: []archiveEntry{
+				{header: tar.Header{Name: "pkg/config.json", Mode: 0o644}, body: "{}"},
+				{header: tar.Header{Name: "pkg/config.json", Mode: 0o644}, body: "{}"},
+			},
+		},
+		{
+			name: "file used as parent",
+			entries: []archiveEntry{
+				{header: tar.Header{Name: "pkg/node", Mode: 0o644}, body: "file"},
+				{header: tar.Header{Name: "pkg/node/child", Mode: 0o644}, body: "child"},
+			},
+		},
+		{
+			name: "file replaces existing directory subtree",
+			entries: []archiveEntry{
+				{header: tar.Header{Name: "pkg/node/child", Mode: 0o644}, body: "child"},
+				{header: tar.Header{Name: "pkg/node", Mode: 0o644}, body: "file"},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			archive := filepath.Join(dir, "invalid.tar.gz")
+			writeArchiveEntries(t, archive, tc.entries)
+			dst := filepath.Join(dir, "out")
+			if err := ExtractTarGz(archive, dst); !errors.Is(err, ErrManifestInvalid) {
+				t.Fatalf("ExtractTarGz error = %v, want ErrManifestInvalid", err)
+			}
+			if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("preflight modified destination before rejecting archive: %v", err)
+			}
+		})
+	}
+}
+
+func TestExtractTarGzContextWithLimitsAcceptsNilContext(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "nil-context.tar.gz")
+	writeArchiveEntries(t, archive, []archiveEntry{
+		{header: tar.Header{Name: "pkg/runtime", Mode: 0o644}, body: "payload"},
+	})
+	dst := filepath.Join(dir, "out")
+	if err := ExtractTarGzContextWithLimits(nil, archive, dst, ArchiveLimits{}); err != nil {
+		t.Fatalf("nil context should use Background: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "runtime")); err != nil || string(got) != "payload" {
+		t.Fatalf("extracted payload = %q, err=%v", got, err)
+	}
+}

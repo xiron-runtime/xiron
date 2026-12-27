@@ -81,6 +81,9 @@ func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error
 // and stops promptly when ctx is cancelled, including during gzip decompression
 // and file-body streaming. Cancellation before extraction leaves dst untouched.
 func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string, limits ArchiveLimits) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -244,6 +247,8 @@ func inspectArchive(ctx context.Context, f *os.File, limits ArchiveLimits) ([]ar
 	defer gz.Close()
 
 	var entries []archiveEntryMetadata
+	seen := make(map[string]byte)
+	hasDescendant := make(map[string]bool)
 	var expandedBytes int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -272,6 +277,20 @@ func inspectArchive(ctx context.Context, f *os.File, limits ArchiveLimits) ([]ar
 		if limits.MaxPathDepth > 0 && archivePathDepth(clean) > limits.MaxPathDepth {
 			return nil, "", fmt.Errorf("%w: path %q exceeds depth %d", ErrArchiveLimitExceeded, clean, limits.MaxPathDepth)
 		}
+		normalizedName := strings.TrimSuffix(clean, "/")
+		if _, exists := seen[normalizedName]; exists {
+			return nil, "", fmt.Errorf("%w: duplicate archive entry %q", ErrManifestInvalid, normalizedName)
+		}
+		for parent := path.Dir(normalizedName); parent != "."; parent = path.Dir(parent) {
+			if parentType, exists := seen[parent]; exists && parentType != tar.TypeDir {
+				return nil, "", fmt.Errorf("%w: archive entry %q is nested beneath non-directory %q", ErrManifestInvalid, normalizedName, parent)
+			}
+			hasDescendant[parent] = true
+		}
+		if (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) && hasDescendant[normalizedName] {
+			return nil, "", fmt.Errorf("%w: archive file %q conflicts with an existing child path", ErrManifestInvalid, normalizedName)
+		}
+		seen[normalizedName] = hdr.Typeflag
 		if hdr.Size < 0 {
 			return nil, "", fmt.Errorf("%w: archive entry %q has negative size", ErrManifestInvalid, clean)
 		}

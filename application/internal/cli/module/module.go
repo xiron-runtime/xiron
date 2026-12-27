@@ -58,7 +58,7 @@ func newInstallCommand() *cobra.Command {
 			}
 			stateRoot := config.ProjectStateDir(cfg.ProjectDir)
 			installed, err := modulelock.InstallLockedFromLocalRegistries(cmd.Context(), lock, modulelock.InstallOptions{
-				CASRoot: filepath.Join(stateRoot, "module-cache"),
+				CASRoot:     filepath.Join(stateRoot, "module-cache"),
 				InstallRoot: filepath.Join(stateRoot, "modules"),
 			}, registries...)
 			if err != nil {

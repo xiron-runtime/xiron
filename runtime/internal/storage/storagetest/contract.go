@@ -845,6 +845,8 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 			t.Fatalf("timer tx live-lease fencing: %v", err)
 		}
 
+	})
+
 	t.Run("release live timer claim without deleting timer", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()
@@ -890,6 +892,5 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		if ok, err := store.ClaimTimer(ctx, "release-live", "worker-b", time.Hour); err != nil || !ok {
 			t.Fatalf("replacement claim = %v, %v; want true,nil", ok, err)
 		}
-	})
 	})
 }

@@ -78,7 +78,6 @@ type Store interface {
 	// Timer operations (store-level, outside a timer transaction).
 	PutTimer(ctx context.Context, timerKey string, dueAt time.Time, data []byte) error
 	GetTimer(ctx context.Context, timerKey string) ([]byte, error)
-	GetTimerRecord(ctx context.Context, timerKey string) (Timer, error)
 	DeleteTimer(ctx context.Context, timerKey string) error
 	DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error)
 	ListTimers(ctx context.Context, prefix string) ([]string, error)
@@ -119,6 +118,7 @@ type KV = Tx
 type TimerTx interface {
 	Tx
 	GetTimer(ctx context.Context, timerKey string) ([]byte, error)
+	GetTimerRecord(ctx context.Context, timerKey string) (Timer, error)
 	PutTimer(ctx context.Context, timerKey string, dueAt time.Time, data []byte) error
 	DeleteTimer(ctx context.Context, timerKey string) error
 	DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error)

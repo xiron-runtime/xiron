@@ -15,6 +15,8 @@ import (
  "sort"
  "strings"
 
+ "github.com/xiron-runtime/xiron/shared/runtimepin"
+
  "github.com/Masterminds/semver/v3"
 )
 
@@ -178,6 +180,33 @@ func ReadFile(path string) (Lock,error) {
  if err:=dec.Decode(new(any)); err!=io.EOF { return Lock{},fmt.Errorf("%w: trailing JSON content",ErrInvalidLock) }
  if err:=lock.Validate(); err!=nil { return Lock{},err }
  return lock,nil
+}
+
+
+// Update serializes a project lockfile read-modify-write transaction across
+// Xiron processes. The guard file is persistent and must never be unlinked.
+// A failed mutation or validation leaves the previous lockfile untouched.
+func Update(ctx context.Context, projectRoot string, mutate func(*Lock) error) error {
+ if ctx == nil { return errors.New("Module lock update context is nil") }
+ if mutate == nil { return errors.New("Module lock update callback is nil") }
+ root, err := filepath.Abs(projectRoot)
+ if err != nil { return fmt.Errorf("resolve project root: %w", err) }
+ info, err := os.Stat(root)
+ if err != nil { return fmt.Errorf("inspect project root: %w", err) }
+ if !info.IsDir() { return fmt.Errorf("project root is not a directory: %s", root) }
+ guardDir := filepath.Join(root, ".xiron")
+ if err := os.MkdirAll(guardDir, 0o700); err != nil { return fmt.Errorf("create project lock directory: %w", err) }
+ guard, err := runtimepin.Acquire(ctx, filepath.Join(guardDir, "modules.lock.guard"), runtimepin.Exclusive)
+ if err != nil { return fmt.Errorf("lock project Module dependencies: %w", err) }
+ defer guard.Close()
+ if err := ctx.Err(); err != nil { return err }
+ path := filepath.Join(root, FileName)
+ lock, err := ReadFile(path)
+ if errors.Is(err, os.ErrNotExist) { lock = New() } else if err != nil { return err }
+ if err := mutate(&lock); err != nil { return err }
+ if err := ctx.Err(); err != nil { return err }
+ if err := WriteFileAtomic(path, lock); err != nil { return fmt.Errorf("publish Module lock: %w", err) }
+ return nil
 }
 
 func WriteFileAtomic(path string,lock Lock) error {

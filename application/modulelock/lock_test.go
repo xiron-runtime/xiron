@@ -1,7 +1,10 @@
 package modulelock
 
 import (
+ "context"
+ "fmt"
  "os"
+ "sync"
  "path/filepath"
  "reflect"
  "strings"
@@ -58,4 +61,46 @@ func TestValidateRejectsMalformedIdentityAndDigest(t *testing.T) {
  if err:=l.Validate(); err==nil { t.Fatal("malformed digest accepted") }
  l=sampleLock(); m=l.Modules["@acme/leaf"]; m.Version="1.2.0-rc.1"; l.Modules["@acme/leaf"]=m
  if err:=l.Validate(); err==nil { t.Fatal("prerelease selected by stable constraint") }
+}
+
+func TestUpdateSerializesConcurrentModuleLockChanges(t *testing.T) {
+ root := t.TempDir()
+ const count = 20
+ var wg sync.WaitGroup
+ errs := make(chan error, count)
+ for i := 0; i < count; i++ {
+  wg.Add(1)
+  go func(i int) {
+   defer wg.Done()
+   errs <- Update(context.Background(), root, func(lock *Lock) error {
+    id := fmt.Sprintf("@acme/module-%02d", i)
+    lock.Modules[id] = sampleModule("1.0.0", "1.0.0")
+    return nil
+   })
+  }(i)
+ }
+ wg.Wait()
+ close(errs)
+ for err := range errs { if err != nil { t.Fatal(err) } }
+ got, err := ReadFile(filepath.Join(root, FileName))
+ if err != nil { t.Fatal(err) }
+ if len(got.Modules) != count { t.Fatalf("locked modules = %d, want %d", len(got.Modules), count) }
+}
+
+func TestUpdateFailurePreservesPreviousLock(t *testing.T) {
+ root := t.TempDir()
+ path := filepath.Join(root, FileName)
+ initial := sampleLock()
+ if err := WriteFileAtomic(path, initial); err != nil { t.Fatal(err) }
+ before, err := os.ReadFile(path)
+ if err != nil { t.Fatal(err) }
+ sentinel := fmt.Errorf("reject update")
+ err = Update(context.Background(), root, func(lock *Lock) error {
+  delete(lock.Modules, "@acme/leaf")
+  return sentinel
+ })
+ if err != sentinel { t.Fatalf("Update error = %v, want %v", err, sentinel) }
+ after, err := os.ReadFile(path)
+ if err != nil { t.Fatal(err) }
+ if string(after) != string(before) { t.Fatal("failed update modified the existing lockfile") }
 }

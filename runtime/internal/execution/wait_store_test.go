@@ -916,6 +916,121 @@ func TestDueWaitTimersReturnsEarliestBoundedPage(t *testing.T) {
 	}
 }
 
+func TestDueWaitTimersMigratesLegacyIndexToOrderedIndex(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_legacy_migration")
+	timerKey, err := storage.TimerKey("exec_legacy", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_legacy", CapabilityID: "cap_a", AttemptID: "attempt_a", InstanceID: instanceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderedIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if err := tx.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, legacyIndex, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(legacyIndex))
+	}); err != nil {
+		t.Fatalf("seed legacy timer: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != timerKey {
+		t.Fatalf("discovered timers = %+v, want %s", got, timerKey)
+	}
+	if _, err := raw.Get(ctx, legacyIndex); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("legacy index remains after migration: %v", err)
+	}
+	if value, err := raw.Get(ctx, orderedIndex); err != nil || string(value) != dueAt.Format(time.RFC3339Nano) {
+		t.Fatalf("ordered index = %q, %v; want due timestamp", value, err)
+	}
+	if value, err := raw.Get(ctx, lookupKey); err != nil || string(value) != orderedIndex {
+		t.Fatalf("reverse lookup = %q, %v; want %q", value, err, orderedIndex)
+	}
+}
+
+func TestDueWaitTimersMigrationPreservesNewerOrderedPointer(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_legacy_pointer")
+	timerKey, err := storage.TimerKey("exec_legacy_pointer", "cap_a", "attempt_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	legacyDue := dueAt.Add(-time.Hour)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_legacy_pointer", CapabilityID: "cap_a", AttemptID: "attempt_a", InstanceID: instanceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderedIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if err := tx.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, legacyIndex, []byte(legacyDue.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, orderedIndex, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+			return err
+		}
+		return tx.Put(ctx, lookupKey, []byte(orderedIndex))
+	}); err != nil {
+		t.Fatalf("seed legacy and ordered indexes: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 1 || got[0].Key != timerKey || !got[0].DueAt.Equal(dueAt) {
+		t.Fatalf("discovered timers = %+v, want current ordered timer at %s", got, dueAt)
+	}
+	if _, err := raw.Get(ctx, legacyIndex); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stale legacy index remains: %v", err)
+	}
+	if value, err := raw.Get(ctx, lookupKey); err != nil || string(value) != orderedIndex {
+		t.Fatalf("newer reverse pointer = %q, %v; want %q", value, err, orderedIndex)
+	}
+}
+
 func TestDueWaitTimersRepairsForeignInstanceIndex(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()

@@ -40,9 +40,18 @@ func (s *listRecordingStore) ListAfter(ctx context.Context, prefix, after string
 		return lister.ListAfter(ctx, prefix, after, limit)
 	}
 	all, err := s.Store.List(ctx, prefix)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	keys := make([]string, 0, limit)
-	for _, key := range all { if key > after { keys = append(keys, key); if len(keys) == limit { break } } }
+	for _, key := range all {
+		if key > after {
+			keys = append(keys, key)
+			if len(keys) == limit {
+				break
+			}
+		}
+	}
 	return keys, nil
 }
 

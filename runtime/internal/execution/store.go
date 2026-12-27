@@ -2301,7 +2301,11 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, re
 		}
 		intentKey = string(indexedIntentKey)
 		if !strings.HasPrefix(intentKey, dispatchIntentNamespace+"/") {
-			return fmt.Errorf("instance ready index %s contains invalid intent key %q", readyKey, intentKey)
+			// The scoped entry is authoritative only when it points to a
+			// well-formed durable intent key. A corrupt value cannot identify
+			// either the intent or its legacy index, so retire this candidate
+			// without touching any unrelated record.
+			return tx.Delete(ctx, readyKey)
 		}
 		legacyReadyKey := dispatchReadyNamespace + strings.TrimPrefix(intentKey, dispatchIntentNamespace)
 		data, err := tx.Get(ctx, intentKey)

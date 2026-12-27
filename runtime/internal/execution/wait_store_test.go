@@ -352,8 +352,15 @@ func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *t
 	if err != nil {
 		t.Fatalf("dispatchReadyKey: %v", err)
 	}
-	if err := raw.Put(ctx, readyKey, []byte{1}); err != nil {
-		t.Fatalf("restore stale ready index: %v", err)
+	if err := raw.Put(ctx, readyKey, []byte(intentKey)); err != nil {
+		t.Fatalf("restore stale legacy ready index: %v", err)
+	}
+	scopedKey, err := dispatchReadyInstanceKey(exec.InstanceID, exec.ID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		t.Fatalf("dispatchReadyInstanceKey: %v", err)
+	}
+	if err := raw.Put(ctx, scopedKey, []byte(intentKey)); err != nil {
+		t.Fatalf("restore stale instance ready index: %v", err)
 	}
 	claimed, err := store.ClaimReadyDispatchIntents(ctx, exec.InstanceID, "worker-a", time.Minute, 10)
 	if err != nil {
@@ -363,7 +370,10 @@ func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *t
 		t.Fatalf("claimed terminal dispatch intent: %+v", claimed)
 	}
 	if _, err := raw.Get(ctx, readyKey); !errors.Is(err, storage.ErrNotFound) {
-		t.Fatalf("terminal ready index remains: %v", err)
+		t.Fatalf("terminal legacy ready index remains: %v", err)
+	}
+	if _, err := raw.Get(ctx, scopedKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("terminal instance ready index remains: %v", err)
 	}
 	if _, err := raw.Get(ctx, mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)); err != nil {
 		t.Fatalf("terminal intent was not retained: %v", err)

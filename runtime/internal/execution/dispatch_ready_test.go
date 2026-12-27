@@ -483,21 +483,23 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			base := open(t)
-
-			// Fixed execution IDs make ready-key order deterministic: exec_a is
-			// foreign, exec_b belongs to inst_own but is held by a live lease,
-			// and exec_c belongs to inst_own and is claimable.
 			setup := NewExecutionStore(base)
-			foreign := dispatchIntentForInstanceID(t, setup, "exec_a", "inst_foreign")
-			live := dispatchIntentForInstanceID(t, setup, "exec_b", "inst_own")
+			// The instance-scoped index contains only inst_own records. Two
+				// earlier owned entries are held by live claims; the third is
+				// claimable but must remain beyond this pass's examination cap.
+			liveA := dispatchIntentForInstanceID(t, setup, "exec_a", "inst_own")
+			liveB := dispatchIntentForInstanceID(t, setup, "exec_b", "inst_own")
 			ready := dispatchIntentForInstanceID(t, setup, "exec_c", "inst_own")
-			for _, intent := range []*DispatchIntent{foreign, live, ready} {
+			foreign := dispatchIntentForInstanceID(t, setup, "exec_z", "inst_foreign")
+			for _, intent := range []*DispatchIntent{liveA, liveB, ready, foreign} {
 				if err := setup.EnqueueDispatchIntent(ctx, intent); err != nil {
 					t.Fatalf("enqueue dispatch intent: %v", err)
 				}
 			}
-			if _, won, err := setup.ClaimDispatchIntent(ctx, live, "other-owner", time.Minute); err != nil || !won {
-				t.Fatalf("claim live intent = won %v, err %v; want success", won, err)
+			for _, intent := range []*DispatchIntent{liveA, liveB} {
+				if _, won, err := setup.ClaimDispatchIntent(ctx, intent, "other-owner", time.Minute); err != nil || !won {
+					t.Fatalf("claim live intent %s = won %v, err %v; want success", intent.ExecutionID, won, err)
+				}
 			}
 
 			executionPrefix, err := storage.Prefix("executions")
@@ -505,29 +507,26 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 				t.Fatalf("execution prefix: %v", err)
 			}
 			counter := &executionReadCountingStore{Store: base, prefix: executionPrefix}
-			// A fresh store has an empty memory cache, so each instance lookup is
-			// a durable execution read that the wrapper counts.
 			claimStore := NewExecutionStore(counter)
-
-			// Both examined keys are skipped, so the batch is under-filled and
-			// exec_c is left for a later pass.
 			claimed, err := claimStore.ClaimReadyDispatchIntents(ctx, "inst_own", "reconciler", time.Minute, 2)
 			if err != nil {
 				t.Fatalf("bounded claim: %v", err)
 			}
 			if len(claimed) != 0 {
-				t.Fatalf("claimed %d intents, want 0 under a cap of two skipped keys", len(claimed))
+				t.Fatalf("claimed %d intents, want 0 under a cap of two live claims", len(claimed))
 			}
 			if got := counter.executionReads(); got != 2 {
 				t.Fatalf("execution reads = %d, want 2", got)
 			}
 
-			storedLive, err := readDispatchIntent(t, base, live)
-			if err != nil {
-				t.Fatalf("read live intent: %v", err)
-			}
-			if storedLive.Owner != "other-owner" {
-				t.Fatalf("live-lease intent owner = %q, want other-owner", storedLive.Owner)
+			for _, intent := range []*DispatchIntent{liveA, liveB} {
+				stored, err := readDispatchIntent(t, base, intent)
+				if err != nil {
+					t.Fatalf("read live intent %s: %v", intent.ExecutionID, err)
+				}
+				if stored.Owner != "other-owner" {
+					t.Fatalf("live-lease intent %s owner = %q, want other-owner", intent.ExecutionID, stored.Owner)
+				}
 			}
 			storedForeign, err := readDispatchIntent(t, base, foreign)
 			if err != nil {
@@ -537,7 +536,6 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 				t.Fatalf("foreign intent was written: owner %q, lease %v", storedForeign.Owner, storedForeign.LeaseExpiresAt)
 			}
 
-			// A later pass with a larger cap reaches the skipped own intent.
 			claimed, err = claimStore.ClaimReadyDispatchIntents(ctx, "inst_own", "reconciler", time.Minute, 10)
 			if err != nil {
 				t.Fatalf("later claim: %v", err)
@@ -545,20 +543,19 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 			if len(claimed) != 1 || claimed[0].ExecutionID != ready.ExecutionID {
 				t.Fatalf("claimed = %v, want only exec_c", claimed)
 			}
-			if got := counter.executionReads(); got != 4 {
-				t.Fatalf("execution reads after second pass = %d, want 4", got)
+			if got := counter.executionReads(); got != 5 {
+				t.Fatalf("execution reads after second pass = %d, want 5", got)
 			}
 
-			// Foreign work stays discoverable and is claimed only by its owner.
 			claimed, err = claimStore.ClaimReadyDispatchIntents(ctx, "inst_foreign", "reconciler-f", time.Minute, 10)
 			if err != nil {
 				t.Fatalf("foreign claim: %v", err)
 			}
 			if len(claimed) != 1 || claimed[0].ExecutionID != foreign.ExecutionID {
-				t.Fatalf("claimed = %v, want only exec_a", claimed)
+				t.Fatalf("claimed = %v, want only %s", claimed, foreign.ExecutionID)
 			}
-			if got := counter.executionReads(); got != 5 {
-				t.Fatalf("execution reads after third pass = %d, want 5", got)
+			if got := counter.executionReads(); got != 6 {
+				t.Fatalf("execution reads after third pass = %d, want 6", got)
 			}
 		})
 	}
@@ -608,6 +605,13 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	}
 	if _, err := store.Get(ctx, staleReadyKey); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("stale legacy ready index = %v, want cleanup", err)
+	}
+	scopedPrefix, err := dispatchReadyInstancePrefix("inst_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := store.List(ctx, scopedPrefix); err != nil || len(keys) != 0 {
+		t.Fatalf("malformed scoped candidates remain: %v, err=%v", keys, err)
 	}
 	stored, err := readDispatchIntent(t, store, noInstance)
 	if err != nil {

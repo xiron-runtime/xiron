@@ -48,11 +48,33 @@ type executionReadCountingStore struct {
 
 func (s *executionReadCountingStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if strings.HasPrefix(key, s.prefix) {
-		s.mu.Lock()
-		s.reads++
-		s.mu.Unlock()
+		s.recordExecutionRead()
 	}
 	return s.Store.Get(ctx, key)
+}
+
+func (s *executionReadCountingStore) recordExecutionRead() {
+	s.mu.Lock()
+	s.reads++
+	s.mu.Unlock()
+}
+
+func (s *executionReadCountingStore) WithTx(ctx context.Context, fn func(storage.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx storage.Tx) error {
+		return fn(&executionReadCountingTx{Tx: tx, owner: s})
+	})
+}
+
+type executionReadCountingTx struct {
+	storage.Tx
+	owner *executionReadCountingStore
+}
+
+func (tx *executionReadCountingTx) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasPrefix(key, tx.owner.prefix) {
+		tx.owner.recordExecutionRead()
+	}
+	return tx.Tx.Get(ctx, key)
 }
 
 func (s *executionReadCountingStore) executionReads() int {
@@ -511,14 +533,15 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	if len(claimed) != 0 {
 		t.Fatalf("claimed %d intents, want 0 for unattributed records", len(claimed))
 	}
-	for _, intent := range []*DispatchIntent{orphan, noInstance} {
-		stored, err := readDispatchIntent(t, store, intent)
-		if err != nil {
-			t.Fatalf("read dispatch intent: %v", err)
-		}
-		if stored.Owner != "" || stored.LeaseExpiresAt != nil {
-			t.Fatalf("unattributed intent %s was written: owner %q, lease %v", intent.ExecutionID, stored.Owner, stored.LeaseExpiresAt)
-		}
+	if _, err := readDispatchIntent(t, store, orphan); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("orphan intent = %v, want cleanup as ErrNotFound", err)
+	}
+	stored, err := readDispatchIntent(t, store, noInstance)
+	if err != nil {
+		t.Fatalf("read intent with no instance: %v", err)
+	}
+	if stored.Owner != "" || stored.LeaseExpiresAt != nil {
+		t.Fatalf("unattributed intent %s was written: owner %q, lease %v", noInstance.ExecutionID, stored.Owner, stored.LeaseExpiresAt)
 	}
 }
 

@@ -679,7 +679,11 @@ func TestPollDueTimersUsesFreshOwnersAndBoundedBatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EncodeWaitTimer: %v", err)
 		}
-		recorder.due = append(recorder.due, storage.Timer{Key: "fake_" + string(rune('a'+i)), DueAt: time.Now().UTC().Add(-time.Minute), Data: data})
+		key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", core.ID("attempt_fake_"+string(rune('a'+i))))
+		if err != nil {
+			t.Fatalf("WaitTimerKey: %v", err)
+		}
+		recorder.due = append(recorder.due, storage.Timer{Key: key, DueAt: time.Now().UTC().Add(-time.Minute), Data: data})
 	}
 	h.waitStore = recorder
 	sched := h.scheduler(t, func(s *Scheduler) { s.pollConfig.BatchSize = 2; s.pollConfig.Lease = 10 * time.Second })
@@ -1204,9 +1208,13 @@ func TestPollDueTimersSkipsForeignStampedTimer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeWaitTimer: %v", err)
 	}
+	foreignKey, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", "attempt_foreign")
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
 	foreign := &foreignTimerWaitStore{
 		ExecutionStore: h.store,
-		timer:          storage.Timer{Key: "foreign", DueAt: time.Now().UTC().Add(-time.Minute), Data: data},
+		timer:          storage.Timer{Key: foreignKey, DueAt: time.Now().UTC().Add(-time.Minute), Data: data},
 	}
 	sched, err := New(h.eventBus, h.store, h.scopes, WithWaitStore(foreign, TimerPollConfig{}))
 	if err != nil {

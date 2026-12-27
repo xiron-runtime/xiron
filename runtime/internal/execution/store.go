@@ -2016,9 +2016,10 @@ func ValidateWaitTimerIdentity(key string, payload *WaitTimerPayload) error {
 	if string(payload.ExecutionID) != parts[1] || string(payload.CapabilityID) != parts[2] {
 		return fmt.Errorf("wait timer key %q does not match payload execution %q and capability %q", key, payload.ExecutionID, payload.CapabilityID)
 	}
-	if payload.AttemptID != "" && string(payload.AttemptID) != parts[3] {
-		return fmt.Errorf("wait timer key %q does not match payload attempt %q", key, payload.AttemptID)
-	}
+	// Attempt identity is deliberately not compared here. A timer may be
+	// stale after a retry rotates the execution attempt; the key identifies
+	// the exact timer to retire, while execution state decides whether it can
+	// still resume work. Execution and capability identity remain mandatory.
 	return nil
 }
 

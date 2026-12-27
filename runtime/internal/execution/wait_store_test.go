@@ -340,8 +340,8 @@ func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *t
 		t.Fatalf("EnqueueDispatchIntent: %v", err)
 	}
 	makeRunning(t, exec, shared.ID("cap_a"))
-	if !exec.MarkCompleted() {
-		t.Fatal("MarkCompleted returned false")
+	if !exec.MarkCancelled(errors.New("test terminal cleanup")) {
+		t.Fatal("MarkCancelled returned false")
 	}
 	if err := store.Save(ctx, exec); err != nil {
 		t.Fatalf("Save terminal execution: %v", err)

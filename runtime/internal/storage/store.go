@@ -131,6 +131,14 @@ type TimerTx interface {
 	DueTimers(ctx context.Context, now time.Time, limit int) ([]Timer, error)
 }
 
+// PrefixLister is an optional ordered, bounded key scan. After is exclusive; an empty
+// cursor starts at the first key. Backends should apply the limit in the storage
+// query rather than materializing the full prefix, allowing callers to page large
+// ordered namespaces without unbounded result sets.
+type PrefixLister interface {
+	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
 // TimerClaimReleaser is an optional transactional capability implemented by
 // timer backends that can relinquish a still-live claim without deleting the
 // timer. It is intentionally separate from TimerTx so third-party timer

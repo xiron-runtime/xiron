@@ -132,6 +132,14 @@ func (s *Store) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, s.db, prefix)
 }
 
+func (s *Store) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := s.guard(); err != nil { return nil, err }
+	if err := s.gate.BeginRead(); err != nil { return nil, err }
+	defer s.gate.EndRead()
+	if limit <= 0 { return []string{}, nil }
+	return listAfter(ctx, s.db, prefix, after, limit)
+}
+
 func (s *Store) Ping(ctx context.Context) error {
 	if err := s.guard(); err != nil {
 		return err
@@ -538,6 +546,17 @@ func list(ctx context.Context, q querier, prefix string) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlite rows: %w", err)
 	}
+	return keys, nil
+}
+
+func listAfter(ctx context.Context, q querier, prefix, after string, limit int) ([]string, error) {
+	if limit <= 0 { return []string{}, nil }
+	rows, err := q.QueryContext(ctx, "SELECT key FROM kv_store WHERE key LIKE ? ESCAPE '\\' AND key > ? ORDER BY key LIMIT ?", escapeLike(prefix)+"%", after, limit)
+	if err != nil { return nil, fmt.Errorf("sqlite list after %q: %w", prefix, err) }
+	defer rows.Close()
+	keys := make([]string, 0, limit)
+	for rows.Next() { var key string; if err := rows.Scan(&key); err != nil { return nil, fmt.Errorf("sqlite list after scan: %w", err) }; keys = append(keys, key) }
+	if err := rows.Err(); err != nil { return nil, fmt.Errorf("sqlite list after: %w", err) }
 	return keys, nil
 }
 

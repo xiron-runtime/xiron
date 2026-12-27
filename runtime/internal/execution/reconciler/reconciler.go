@@ -225,21 +225,20 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			return err
 		}
 		exec, err := r.executions.Get(ctx, intent.ExecutionID)
-		if err != nil {
-			r.cfg.Logger.Warn("load execution for dispatch reconciliation",
+		if err != nil || exec == nil {
+			if err == nil {
+				err = errors.New("execution lookup returned nil execution")
+			}
+			r.cfg.Logger.Warn("retain dispatch claim because ownership lookup failed",
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("error", err.Error()))
 			if ctx.Err() != nil {
 				releaseOutstanding(ctx, nil)
 				return ctx.Err()
 			}
-			if releaseErr := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
-				r.cfg.Logger.Error("release dispatch claim after lookup failure",
-					slog.String("execution_id", string(intent.ExecutionID)),
-					slog.String("error", releaseErr.Error()))
-			} else {
-				removeOutstanding(intent)
-			}
+			// A failed lookup cannot establish instance ownership. Keep the
+			// claim leased; the final cleanup pass retries only after a fresh
+			// detached lookup and releases it only if ownership is proven.
 			continue
 		}
 		if exec.InstanceID != r.cfg.InstanceID {

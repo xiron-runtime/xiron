@@ -1147,12 +1147,12 @@ func TestTwoPollersWithStaleTimerLeaseCommitOneResume(t *testing.T) {
 
 type replacingBeforeClaimWaitStore struct {
 	WaitStore
-	raw         storage.Store
-	timerKey    string
-	replacement []byte
-	dueAt       time.Time
+	raw              storage.Store
+	timerKey         string
+	replacement      []byte
+	dueAt            time.Time
 	replacementDueAt time.Time
-	claimed     bool
+	claimed          bool
 }
 
 func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
@@ -1213,7 +1213,6 @@ func TestPollDueTimersDoesNotClaimReplacementTimerGeneration(t *testing.T) {
 		t.Fatalf("capability status = %s, want waiting", state.Status)
 	}
 }
-
 
 func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) {
 	h := newWaitHarness(t)

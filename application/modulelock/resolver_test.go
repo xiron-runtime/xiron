@@ -123,3 +123,47 @@ func TestResolverRejectsTransitiveCycle(t *testing.T) {
 		t.Fatalf("Resolve error = %v, want dependency cycle", err)
 	}
 }
+
+func TestResolverExcludesImplicitPrereleasesAndAllowsExplicitPrerelease(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/app": {
+			candidate("1.0.0", "^1.0.0", "stable", map[string]string{}),
+			candidate("1.1.0-rc.1", ">=1.0.0-0", "preview", map[string]string{}),
+		},
+	}
+	resolver := &Resolver{Provider: catalog}
+	lock, err := resolver.Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Version; got != "1.0.0" {
+		t.Fatalf("implicit prerelease selection = %s, want stable 1.0.0", got)
+	}
+	lock, err = resolver.Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "1.1.0-rc.1"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Version; got != "1.1.0-rc.1" {
+		t.Fatalf("explicit prerelease selection = %s, want 1.1.0-rc.1", got)
+	}
+}
+
+func TestResolverTreatsAnyNonYankedMirrorAsAvailable(t *testing.T) {
+	yanked := candidate("1.0.0", "^1.0.0", "mirror-a", map[string]string{})
+	yanked.Yanked = true
+	available := candidate("1.0.0", "^1.0.0", "mirror-b", map[string]string{})
+	catalog := candidateCatalog{"@acme/app": {yanked, available}}
+	lock, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: "^1.0.0"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Modules["@acme/app"].Source.Identity; got != "mirror-a" && got != "mirror-b" {
+		t.Fatalf("unexpected selected source identity %q", got)
+	}
+}

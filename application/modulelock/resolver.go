@@ -187,10 +187,32 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 		if err != nil || version.String() != module.Version {
 			return nil, fmt.Errorf("%w: registry returned invalid version %q for %s", ErrInvalidLock, module.Version, id)
 		}
-		if module.Source.Type == "" || module.Source.Identity == "" ||
+		if (module.Source.Type != "github" && module.Source.Type != "local" && module.Source.Type != "oci" && module.Source.Type != "custom") ||
+			strings.TrimSpace(module.Source.Identity) == "" ||
 			!validDigest(module.Archive.SHA256) || !validDigest(module.Manifest.SHA256) ||
 			module.Dependencies == nil || module.Executors == nil || len(module.Executors) == 0 {
 			return nil, fmt.Errorf("%w: incomplete candidate metadata for %s@%s", ErrInvalidLock, id, module.Version)
+		}
+		for dependency, constraint := range module.Dependencies {
+			if err := ValidateID(dependency); err != nil {
+				return nil, fmt.Errorf("%w: %s dependency: %v", ErrInvalidLock, id, err)
+			}
+			if _, err := semver.NewConstraint(constraint); err != nil {
+				return nil, fmt.Errorf("%w: %s dependency %s has invalid constraint %q", ErrInvalidLock, id, dependency, constraint)
+			}
+		}
+		for executorID, executor := range module.Executors {
+			if !executorIDPattern.MatchString(executorID) ||
+				executor.Protocol != "xiron/executor/v1" ||
+				(executor.Runtime != "process" && executor.Runtime != "wasm") ||
+				len(executor.Artifacts) == 0 {
+				return nil, fmt.Errorf("%w: invalid Executor metadata for %s@%s (%s)", ErrInvalidLock, id, module.Version, executorID)
+			}
+			for target, digest := range executor.Artifacts {
+				if !targetPattern.MatchString(target) || !validDigest(digest) {
+					return nil, fmt.Errorf("%w: invalid Executor target %q for %s@%s", ErrInvalidLock, target, id, module.Version)
+				}
+			}
 		}
 		if previous, ok := byVersion[module.Version]; ok {
 			if previous.Module.Archive.SHA256 != module.Archive.SHA256 ||
@@ -201,9 +223,13 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 				!reflect.DeepEqual(previous.Module.Executors, module.Executors) {
 				return nil, fmt.Errorf("%w: inconsistent immutable metadata for %s@%s", ErrIntegrityConflict, id, module.Version)
 			}
-			if module.Source.Identity < previous.Module.Source.Identity {
-				byVersion[module.Version] = candidate
+			chosen := previous
+			if module.Source.Type < previous.Module.Source.Type ||
+				(module.Source.Type == previous.Module.Source.Type && module.Source.Identity < previous.Module.Source.Identity) {
+				chosen = candidate
 			}
+			chosen.Yanked = previous.Yanked && candidate.Yanked
+			byVersion[module.Version] = chosen
 			continue
 		}
 		byVersion[module.Version] = candidate

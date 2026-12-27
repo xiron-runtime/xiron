@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	ErrReferenceConflict = errors.New("artifact reference conflict")
+	ErrReferenceConflict      = errors.New("artifact reference conflict")
 	maxReferenceMetadataBytes = 1 << 20
 )
 

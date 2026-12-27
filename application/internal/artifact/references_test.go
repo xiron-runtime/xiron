@@ -267,3 +267,15 @@ func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
 		t.Fatalf("read replaced reference error = %v, want ErrManifestInvalid", err)
 	}
 }
+
+
+func TestReadObjectReferenceRejectsOversizedMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized.json")
+	data := make([]byte, maxReferenceMetadataBytes+1)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readObjectReference(path); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("oversized reference error = %v, want ErrManifestInvalid", err)
+	}
+}

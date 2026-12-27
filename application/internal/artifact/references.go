@@ -29,7 +29,10 @@ const (
 	ReferenceWorker        ReferenceKind = "worker"
 )
 
-var ErrReferenceConflict = errors.New("artifact reference conflict")
+var (
+	ErrReferenceConflict = errors.New("artifact reference conflict")
+	maxReferenceMetadataBytes = 1 << 20
+)
 
 type ObjectReference struct {
 	Kind      ReferenceKind `json:"kind"`
@@ -257,9 +260,15 @@ func readObjectReference(path string) (ObjectReference, error) {
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return ref, fmt.Errorf("%w: reference changed while opening", ErrManifestInvalid)
 	}
-	data, err := io.ReadAll(f)
+	if opened.Size() > int64(maxReferenceMetadataBytes) {
+		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxReferenceMetadataBytes)+1))
 	if err != nil {
 		return ref, err
+	}
+	if len(data) > maxReferenceMetadataBytes {
+		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
 	}
 	if err = json.Unmarshal(data, &ref); err != nil {
 		return ref, fmt.Errorf("%w: invalid reference metadata: %v", ErrManifestInvalid, err)

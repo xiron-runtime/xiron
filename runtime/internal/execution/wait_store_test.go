@@ -1051,6 +1051,65 @@ func TestDueWaitTimersMigratesLegacyIndexToOrderedIndex(t *testing.T) {
 	}
 }
 
+func TestDueWaitTimersMigratesLegacyIndexesAcrossPages(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_legacy_pages")
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	const count = 260
+	legacyKeys := make([]string, 0, count)
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
+		for i := 0; i < count; i++ {
+			capabilityID := shared.ID(fmt.Sprintf("cap_%03d", i))
+			attemptID := shared.ID(fmt.Sprintf("attempt_%03d", i))
+			timerKey, err := storage.TimerKey("exec_legacy_pages", string(capabilityID), string(attemptID))
+			if err != nil {
+				return err
+			}
+			payload, err := EncodeWaitTimer(WaitTimerPayload{
+				ExecutionID: "exec_legacy_pages", CapabilityID: capabilityID, AttemptID: attemptID, InstanceID: instanceID,
+			})
+			if err != nil {
+				return err
+			}
+			legacyIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+			if err != nil {
+				return err
+			}
+			lookupKey, err := storage.WaitDueLookupKey(timerKey)
+			if err != nil {
+				return err
+			}
+			if err := tx.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
+				return err
+			}
+			if err := tx.Put(ctx, legacyIndex, []byte(dueAt.Format(time.RFC3339Nano))); err != nil {
+				return err
+			}
+			if err := tx.Put(ctx, lookupKey, []byte(legacyIndex)); err != nil {
+				return err
+			}
+			legacyKeys = append(legacyKeys, legacyIndex)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed legacy timer pages: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), count)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != count {
+		t.Fatalf("migrated due timers = %d, want %d", len(got), count)
+	}
+	for _, key := range legacyKeys {
+		if _, err := raw.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("legacy index %s remains after paged migration: %v", key, err)
+		}
+	}
+}
+
 func TestDueWaitTimersMigrationPreservesNewerOrderedPointer(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()

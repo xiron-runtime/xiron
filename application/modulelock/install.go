@@ -98,7 +98,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		manifest, readErr := readBoundedRegularFile(manifestPath, maxLocalManifest)
 		if readErr != nil {
 			return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr)
-	}
+		}
 		sum := sha256.Sum256(manifest)
 		if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
 			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)

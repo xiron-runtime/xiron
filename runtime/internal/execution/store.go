@@ -720,7 +720,10 @@ func (s *ExecutionStore) DueExecutionDeadlines(ctx context.Context, instanceID s
 	if err != nil {
 		return nil, err
 	}
-	const pageSize = 128
+	pageSize := limit
+	if pageSize > 128 {
+		pageSize = 128
+	}
 	cursor := ""
 	result := make([]shared.ID, 0, limit)
 	seen := make(map[shared.ID]bool, limit)
@@ -1973,8 +1976,7 @@ const dispatchClaimReleaseTimeout = 5 * time.Second
 // before any claim when the execution belongs to another instance, cannot be
 // loaded, or has no instance recorded. Foreign intents are never written.
 // Discovery reads only the dedicated ready index, so historical intent records
-// are never scanned. The store imposes no upper bound on the index, leaving
-// batch sizing to deployment policy.
+// are never scanned. Ready keys are fetched in bounded pages of at most 128.
 //
 // instanceID, owner, lease and limit are validated before any discovery. Leases
 // that outlived a crashed owner become claimable once they expire, while
@@ -2012,37 +2014,44 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 	if err != nil {
 		return nil, fmt.Errorf("prefix ready dispatch intents: %w", err)
 	}
-	readyKeys, err := listStorePrefixAfter(ctx, s.store, readyPrefix, "", limit)
-	if err != nil {
-		return nil, fmt.Errorf("list ready dispatch intents: %w", err)
-	}
-
-	claimed := make([]*DispatchIntent, 0, limit)
+	const maxPageSize = 128
+	claimed := make([]*DispatchIntent, 0, min(limit, maxPageSize))
 	examined := 0
+	cursor := ""
 	var batchErr error
-	for _, readyKey := range readyKeys {
-		if examined >= limit {
-			break
-		}
-		examined++
-
-		intentKey := intentKeyFromDispatchReadyKey(readyKey)
-		owned, err := s.dispatchIntentBelongsToInstance(ctx, intentKey, readyKey, instanceID)
+	for examined < limit {
+		pageSize := min(limit-examined, maxPageSize)
+		readyKeys, err := listStorePrefixAfter(ctx, s.store, readyPrefix, cursor, pageSize)
 		if err != nil {
-			batchErr = fmt.Errorf("claim dispatch intents: inspect %s: %w", intentKey, err)
+			batchErr = fmt.Errorf("list ready dispatch intents: %w", err)
 			break
 		}
-		if !owned {
-			continue
-		}
-
-		intent, won, err := s.claimDispatchIntentFenced(ctx, intentKey, owner, lease, runtimeOwnerID, revision)
-		if err != nil {
-			batchErr = fmt.Errorf("claim dispatch intents: %w", err)
+		if len(readyKeys) == 0 {
 			break
 		}
-		if won {
-			claimed = append(claimed, intent)
+		for _, readyKey := range readyKeys {
+			cursor = readyKey
+			examined++
+			intentKey := intentKeyFromDispatchReadyKey(readyKey)
+			owned, err := s.dispatchIntentBelongsToInstance(ctx, intentKey, readyKey, instanceID)
+			if err != nil {
+				batchErr = fmt.Errorf("claim dispatch intents: inspect %s: %w", intentKey, err)
+				break
+			}
+			if !owned {
+				continue
+			}
+			intent, won, err := s.claimDispatchIntentFenced(ctx, intentKey, owner, lease, runtimeOwnerID, revision)
+			if err != nil {
+				batchErr = fmt.Errorf("claim dispatch intents: %w", err)
+				break
+			}
+			if won {
+				claimed = append(claimed, intent)
+			}
+		}
+		if batchErr != nil || len(readyKeys) < pageSize {
+			break
 		}
 	}
 	if batchErr != nil {

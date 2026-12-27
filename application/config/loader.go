@@ -172,6 +172,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateAssemblyDeclarations(&cfg); err != nil {
 		return Config{}, fmt.Errorf("invalid assemblies: %w", err)
 	}
+	if err := validateModulesConfig(&cfg); err != nil {
+		return Config{}, fmt.Errorf("invalid modules: %w", err)
+	}
 
 	return cfg, nil
 }
@@ -404,6 +407,9 @@ func resolvePaths(cfg *Config, projectDir string) {
 
 	for i := range cfg.Providers.LocalRoots {
 		cfg.Providers.LocalRoots[i] = Expand(cfg.Providers.LocalRoots[i], projectDir)
+	}
+	for i := range cfg.Modules.LocalModules {
+		cfg.Modules.LocalModules[i] = Expand(cfg.Modules.LocalModules[i], projectDir)
 	}
 
 	resolveBuiltinPaths(cfg, projectDir)

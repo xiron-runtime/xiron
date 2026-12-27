@@ -68,6 +68,7 @@ func Defaults() Config {
 			StoreDir:          DefaultProviderStoreDir(),
 			DefaultRegistries: []string{"local"},
 		},
+		Modules: ModulesConfig{Dependencies: map[string]string{}},
 
 		Inspector: InspectorConfig{
 			Enabled: true,

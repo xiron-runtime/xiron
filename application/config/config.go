@@ -58,6 +58,7 @@ type Config struct {
 	Storage   StorageConfig   `yaml:"storage" mapstructure:"storage"`
 	Executors ExecutorsConfig `yaml:"executors" mapstructure:"executors"`
 	Providers ProvidersConfig `yaml:"providers" mapstructure:"providers"`
+	Modules   ModulesConfig   `yaml:"modules" mapstructure:"modules"`
 	Inspector InspectorConfig `yaml:"inspector" mapstructure:"inspector"`
 
 	// Builtins bounds the built-in executors Xiron Engine provides.

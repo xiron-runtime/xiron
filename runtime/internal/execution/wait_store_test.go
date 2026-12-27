@@ -1477,6 +1477,17 @@ func TestWaitTimerOperationsRejectPreemptedRuntimeOwner(t *testing.T) {
 	if _, err := raw.GetTimer(ctx, key); err != nil {
 		t.Fatalf("stale owner removed the wait timer: %v", err)
 	}
+	released, err := store.ReleaseWaitTimerClaimBeforeFenced(ctx, key, "daemon-timer-claim", time.Now().UTC(), daemon.OwnerID, daemon.Revision)
+	if !errors.Is(err, storage.ErrOwnerConflict) || released {
+		t.Fatalf("stale owner timer release = %v, %v; want false and owner conflict", released, err)
+	}
+	due, err := raw.DueTimers(ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("read timer after stale release: %v", err)
+	}
+	if len(due) != 1 || due[0].Owner != "daemon-timer-claim" {
+		t.Fatalf("timer claim after stale release = %+v; want original claim preserved", due)
+	}
 }
 
 func TestReleaseWaitTimerClaimPreservesDueIndexesAndAllowsReclaim(t *testing.T) {

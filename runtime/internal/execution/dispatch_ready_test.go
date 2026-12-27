@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ type listRecordingStore struct {
 	storage.Store
 	mu       sync.Mutex
 	prefixes []string
+	pages    []int
 }
 
 func (s *listRecordingStore) List(ctx context.Context, prefix string) ([]string, error) {
@@ -30,10 +32,30 @@ func (s *listRecordingStore) List(ctx context.Context, prefix string) ([]string,
 	return s.Store.List(ctx, prefix)
 }
 
+func (s *listRecordingStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	s.mu.Lock()
+	s.pages = append(s.pages, limit)
+	s.mu.Unlock()
+	if lister, ok := s.Store.(storage.PrefixLister); ok {
+		return lister.ListAfter(ctx, prefix, after, limit)
+	}
+	all, err := s.Store.List(ctx, prefix)
+	if err != nil { return nil, err }
+	keys := make([]string, 0, limit)
+	for _, key := range all { if key > after { keys = append(keys, key); if len(keys) == limit { break } } }
+	return keys, nil
+}
+
 func (s *listRecordingStore) listedPrefixes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.prefixes...)
+}
+
+func (s *listRecordingStore) pageLimits() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int(nil), s.pages...)
 }
 
 // executionReadCountingStore counts point reads of execution records while
@@ -182,6 +204,34 @@ func TestClaimReadyDispatchIntentsUsesOnlyReadyIndex(t *testing.T) {
 		if strings.HasPrefix(prefix, dispatchIntentNamespace) {
 			t.Fatalf("discovery listed intent prefix %q; want only the ready index", prefix)
 		}
+	}
+}
+
+func TestClaimReadyDispatchIntentsPaginatesLargeReadyIndex(t *testing.T) {
+	ctx := context.Background()
+	base := storage.NewMemoryStore()
+	recorder := &listRecordingStore{Store: base}
+	s := NewExecutionStore(recorder)
+	const total = 300
+	for i := 0; i < total; i++ {
+		intent := dispatchIntentForInstanceID(t, s, fmt.Sprintf("exec_page_%03d", i), "inst_page")
+		if err := s.EnqueueDispatchIntent(ctx, intent); err != nil {
+			t.Fatalf("enqueue intent %d: %v", i, err)
+		}
+	}
+	claimed, err := s.ClaimReadyDispatchIntents(ctx, "inst_page", "page-worker", time.Minute, 200)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents: %v", err)
+	}
+	if len(claimed) != 200 {
+		t.Fatalf("claimed %d intents, want 200", len(claimed))
+	}
+	pages := recorder.pageLimits()
+	if len(pages) != 2 || pages[0] != 128 || pages[1] != 72 {
+		t.Fatalf("ready index page limits = %v, want [128 72]", pages)
+	}
+	if prefixes := recorder.listedPrefixes(); len(prefixes) != 0 {
+		t.Fatalf("claim used unbounded List calls: %v", prefixes)
 	}
 }
 

@@ -1501,7 +1501,6 @@ func TestDueWaitTimersMissingLookupPreservesReassignedPointer(t *testing.T) {
 	}
 }
 
-
 func TestDueWaitTimersRemovesDuplicateIndexWhenReverseTargetExists(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()
@@ -1612,7 +1611,6 @@ func TestDueWaitTimersRepairsDanglingReverseTargetFromLiveIndex(t *testing.T) {
 		t.Fatalf("dangling lookup not repaired: %q, %v; want %q", reverse, err, liveIndex)
 	}
 }
-
 
 func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
 	ctx := context.Background()

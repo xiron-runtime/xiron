@@ -725,8 +725,8 @@ func (s *ExecutionStore) DueExecutionDeadlines(ctx context.Context, instanceID s
 		pageSize = 128
 	}
 	cursor := ""
-	result := make([]shared.ID, 0, limit)
-	seen := make(map[shared.ID]bool, limit)
+	result := make([]shared.ID, 0, min(limit, pageSize))
+	seen := make(map[shared.ID]bool, min(limit, pageSize))
 	for {
 		keys, err := listStorePrefixAfter(ctx, s.store, prefix, cursor, pageSize)
 		if err != nil {

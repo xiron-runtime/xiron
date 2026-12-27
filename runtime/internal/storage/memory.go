@@ -602,6 +602,16 @@ func (t memoryTimerTx) List(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
+func (t memoryTimerTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil { return nil, err }
+	if limit <= 0 { return []string{}, nil }
+	keys := make([]string, 0, limit)
+	for key := range t.store.data { if strings.HasPrefix(key, prefix) && key > after { keys = append(keys, key) } }
+	sort.Strings(keys)
+	if len(keys) > limit { keys = keys[:limit] }
+	return keys, nil
+}
+
 func (t memoryTimerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

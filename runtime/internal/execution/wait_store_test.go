@@ -1501,10 +1501,10 @@ func TestReleaseWaitTimerClaimPreservesDueIndexesAndAllowsReclaim(t *testing.T) 
 	}
 	dueAt := time.Now().UTC().Add(-time.Minute)
 	payload, err := EncodeWaitTimer(WaitTimerPayload{
-		ExecutionID: "exec_release_claim",
+		ExecutionID:  "exec_release_claim",
 		CapabilityID: "cap_release",
-		AttemptID: "attempt_release",
-		InstanceID: instanceID,
+		AttemptID:    "attempt_release",
+		InstanceID:   instanceID,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -130,9 +130,13 @@ func ParseWaitDueTimeKey(key string) (string, time.Time, string, error) {
 		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due time key %q", ErrInvalidKey, key)
 	}
 	dueAt, err := time.Parse(deadlineTimeLayout, parts[2])
-	if err != nil { return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due time: %v", ErrInvalidKey, err) }
+	if err != nil {
+		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due time: %v", ErrInvalidKey, err)
+	}
 	timerKey, err := hex.DecodeString(parts[3])
-	if err != nil { return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due timer key: %v", ErrInvalidKey, err) }
+	if err != nil {
+		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due timer key: %v", ErrInvalidKey, err)
+	}
 	return parts[1], dueAt, string(timerKey), nil
 }
 

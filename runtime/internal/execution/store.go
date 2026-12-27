@@ -715,7 +715,9 @@ func (s *ExecutionStore) DueWaitTimers(ctx context.Context, now time.Time, limit
 
 func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
 	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}
@@ -837,7 +839,9 @@ func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instance
 // from handing a stale timer generation to the scheduler.
 func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) (storage.Timer, bool, error) {
 	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
-	if err != nil { return storage.Timer{}, false, err }
+	if err != nil {
+		return storage.Timer{}, false, err
+	}
 	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return storage.Timer{}, false, fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}

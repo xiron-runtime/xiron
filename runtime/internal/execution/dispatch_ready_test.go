@@ -599,7 +599,11 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(ctx, staleScopedKey, []byte("stale")); err != nil {
+	staleIntentKey, err := dispatchIntentKey(stale.ExecutionID, stale.CapabilityID, stale.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(ctx, staleScopedKey, []byte(staleIntentKey)); err != nil {
 		t.Fatalf("write stale scoped ready key: %v", err)
 	}
 

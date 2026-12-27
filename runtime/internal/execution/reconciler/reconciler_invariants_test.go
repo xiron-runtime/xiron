@@ -146,10 +146,21 @@ func TestReconcileStopsBatchOnForeignExecutionMismatch(t *testing.T) {
 	}
 	claimer.mu.Lock()
 	defer claimer.mu.Unlock()
+	foreignStillClaimed := false
+	ownedTailReleased := false
 	for _, intent := range claimer.ready {
-		if intent.Owner == "" {
-			t.Fatalf("foreign mismatch released intent %+v", intent)
+		if intent.ExecutionID == foreignIntent.ExecutionID {
+			foreignStillClaimed = intent.Owner != "" && intent.LeaseExpiresAt != nil
 		}
+		if intent.ExecutionID != foreignIntent.ExecutionID {
+			ownedTailReleased = intent.Owner == "" && intent.LeaseExpiresAt == nil
+		}
+	}
+	if !foreignStillClaimed {
+		t.Fatal("foreign mismatch released or altered the foreign claim")
+	}
+	if !ownedTailReleased {
+		t.Fatal("independently verified owned tail claim was not released")
 	}
 }
 

@@ -879,6 +879,9 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		if ok, err := release("", time.Now().UTC()); !errors.Is(err, storage.ErrTimerOwnerEmpty) || ok {
 			t.Fatalf("empty-owner release = %v, %v; want false,ErrTimerOwnerEmpty", ok, err)
 		}
+		if ok, err := release("worker-a", time.Time{}); err == nil || ok {
+			t.Fatalf("zero-time release = %v, %v; want false and validation error", ok, err)
+		}
 		if ok, err := release("worker-a", time.Now().UTC()); err != nil || !ok {
 			t.Fatalf("live release = %v, %v; want true,nil", ok, err)
 		}

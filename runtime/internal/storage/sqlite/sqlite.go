@@ -425,6 +425,9 @@ func (t timerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner st
 	if owner == "" {
 		return false, storage.ErrTimerOwnerEmpty
 	}
+	if now.IsZero() {
+		return false, fmt.Errorf("timer lease-check time is required")
+	}
 	res, err := t.tx.ExecContext(ctx,
 		`UPDATE timer_store SET owner = NULL, lease_expires_at = NULL WHERE key = ? AND owner = ? AND lease_expires_at IS NOT NULL AND lease_expires_at > ?`,
 		timerKey, owner, now.UTC(),

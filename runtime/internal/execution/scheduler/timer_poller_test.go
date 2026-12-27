@@ -113,19 +113,36 @@ func TestPollDueTimersPreservesTimerWhenCommitLeaseIsLost(t *testing.T) {
 	due := time.Now().UTC().Add(-time.Minute)
 	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
 	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	lookupKey, err := storage.WaitDueLookupKey(key)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	sched.waitStore = &leaseLostCommitWaitStore{WaitStore: base}
 	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
-	if err != nil || count != 0 { t.Fatalf("PollDueTimers = (%d, %v), want (0, nil)", count, err) }
-	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting { t.Fatalf("capability status = %s, want waiting", state.Status) }
-	if _, err := h.raw.GetTimer(h.ctx, key); err != nil { t.Fatalf("timer was discarded: %v", err) }
-	if _, err := h.raw.Get(h.ctx, indexKey); err != nil { t.Fatalf("due index was removed: %v", err) }
-	if reverse, err := h.raw.Get(h.ctx, lookupKey); err != nil || string(reverse) != indexKey { t.Fatalf("due reverse lookup = %q, %v; want %q", reverse, err, indexKey) }
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); err != nil {
+		t.Fatalf("timer was discarded: %v", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); err != nil {
+		t.Fatalf("due index was removed: %v", err)
+	}
+	if reverse, err := h.raw.Get(h.ctx, lookupKey); err != nil || string(reverse) != indexKey {
+		t.Fatalf("due reverse lookup = %q, %v; want %q", reverse, err, indexKey)
+	}
 }
+
 func TestPollDueTimersResumesElapsedTimer(t *testing.T) {
 	h := newWaitHarness(t)
 	capture := &fencingCaptureStore{ExecutionStore: h.store}

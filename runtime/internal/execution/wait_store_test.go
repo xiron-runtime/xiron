@@ -170,6 +170,16 @@ func TestSaveTerminalExecutionClearsReadyDispatchIndex(t *testing.T) {
 		t.Fatalf("enqueue ready intent: %v", err)
 	}
 	makeRunning(t, execution, shared.ID("cap_a"))
+	dueAt := time.Now().UTC().Add(time.Hour)
+	attempt := shared.NewID("attempt_")
+	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: execution.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt})
+	if err != nil {
+		t.Fatalf("EncodeWaitTimer: %v", err)
+	}
+	timerKey, timerWrite := waitTimerFixture(t, execution, shared.ID("cap_a"), attempt, dueAt, payload)
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: execution, Effects: WaitEffects{PutTimers: []WaitTimerWrite{timerWrite}}}); err != nil {
+		t.Fatalf("persist timer before generic terminal Save: %v", err)
+	}
 	if !execution.MarkCompleted() {
 		t.Fatal("MarkCompleted returned false")
 	}
@@ -185,6 +195,18 @@ func TestSaveTerminalExecutionClearsReadyDispatchIndex(t *testing.T) {
 	}
 	if _, err := store.store.Get(ctx, mustDispatchIntentKey(t, execution.ID, shared.ID("cap_b"), ready.AttemptID)); err != nil {
 		t.Fatalf("terminal cleanup deleted the retained intent record: %v", err)
+	}
+	if keys, err := store.store.ListTimers(ctx, "timers/"+string(execution.ID)+"/"); err != nil {
+		t.Fatalf("ListTimers: %v", err)
+	} else if len(keys) != 0 {
+		t.Fatalf("generic terminal Save retained wait timers: %v", keys)
+	}
+	lookup, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatalf("WaitDueLookupKey: %v", err)
+	}
+	if _, err := store.store.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("generic terminal Save retained due lookup %s: %v", lookup, err)
 	}
 }
 

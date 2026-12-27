@@ -474,7 +474,7 @@ type pollRecordingStore struct {
 	afterList func(prefix string)
 }
 
-func (s *pollRecordingStore) List(ctx context.Context, prefix string) ([]string, error) {
+func (s *pollRecordingStore) recordList(prefix string) {
 	s.mu.Lock()
 	if s.lists == nil {
 		s.lists = make(map[string]int)
@@ -482,11 +482,19 @@ func (s *pollRecordingStore) List(ctx context.Context, prefix string) ([]string,
 	s.lists[prefix]++
 	after := s.afterList
 	s.mu.Unlock()
-
 	if after != nil {
 		after(prefix)
 	}
+}
+
+func (s *pollRecordingStore) List(ctx context.Context, prefix string) ([]string, error) {
+	s.recordList(prefix)
 	return s.Store.List(ctx, prefix)
+}
+
+func (s *pollRecordingStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	s.recordList(prefix)
+	return s.Store.ListAfter(ctx, prefix, after, limit)
 }
 
 func (s *pollRecordingStore) reset() {

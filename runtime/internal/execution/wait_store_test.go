@@ -1778,12 +1778,14 @@ func TestWaitTimerOperationsRejectPreemptedRuntimeOwner(t *testing.T) {
 	if !errors.Is(err, storage.ErrOwnerConflict) || released {
 		t.Fatalf("stale owner timer release = %v, %v; want false and owner conflict", released, err)
 	}
-	due, err := raw.DueTimers(ctx, time.Now().UTC(), 10)
+	// DueTimers intentionally returns only unclaimed or expired timers, so
+	// verify the live lease by proving a different claimant cannot take it.
+	reclaimed, err := raw.ClaimTimer(ctx, key, "replacement-timer-claim", time.Minute)
 	if err != nil {
-		t.Fatalf("read timer after stale release: %v", err)
+		t.Fatalf("claim timer after stale release: %v", err)
 	}
-	if len(due) != 1 || due[0].Owner != "daemon-timer-claim" {
-		t.Fatalf("timer claim after stale release = %+v; want original claim preserved", due)
+	if reclaimed {
+		t.Fatal("stale owner release removed the original live timer claim")
 	}
 }
 

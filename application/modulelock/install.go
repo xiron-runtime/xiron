@@ -191,15 +191,29 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 }
 
 func ensureRealDirectory(path string) error {
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return err
-	}
-	info, err := os.Lstat(path)
+	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%w: directory %s is not a real directory", ErrInvalidLock, path)
+	absolute = filepath.Clean(absolute)
+	volume := filepath.VolumeName(absolute)
+	current := volume + string(os.PathSeparator)
+	remaining := strings.TrimPrefix(absolute, current)
+	for _, component := range strings.Split(remaining, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		if err := os.Mkdir(current, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("%w: directory component %s is not a real directory", ErrInvalidLock, current)
+		}
 	}
 	return nil
 }

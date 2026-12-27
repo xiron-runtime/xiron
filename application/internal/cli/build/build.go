@@ -640,7 +640,7 @@ func restoreLockedModules(ctx context.Context, root string, cfg config.Config) e
 	}
 	stateRoot := config.ProjectStateDir(root)
 	if _, err := modulelock.InstallLockedFromLocalRegistries(ctx, lock, modulelock.InstallOptions{
-		CASRoot: filepath.Join(stateRoot, "module-cache"),
+		CASRoot:     filepath.Join(stateRoot, "module-cache"),
 		InstallRoot: filepath.Join(stateRoot, "modules"),
 	}, registries...); err != nil {
 		return fmt.Errorf("restore locked project Modules: %w", err)

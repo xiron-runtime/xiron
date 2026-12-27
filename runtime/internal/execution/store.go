@@ -1552,7 +1552,7 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 		examined++
 
 		intentKey := intentKeyFromDispatchReadyKey(readyKey)
-		owned, err := s.dispatchIntentBelongsToInstance(ctx, intentKey, instanceID)
+		owned, err := s.dispatchIntentBelongsToInstance(ctx, intentKey, readyKey, instanceID)
 		if err != nil {
 			batchErr = fmt.Errorf("claim dispatch intents: inspect %s: %w", intentKey, err)
 			break
@@ -1586,29 +1586,59 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 // field is written to another instance's intent. A missing intent or execution
 // cannot be attributed and is treated as foreign; read and decode failures are
 // returned so a transient error never silently drops ready work.
-func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, intentKey string, instanceID shared.ID) (bool, error) {
-	data, err := s.store.Get(ctx, intentKey)
-	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil
-	}
+// dispatchIntentBelongsToInstance verifies ownership against the durable snapshot
+// in one transaction. It also repairs orphaned ready-index state discovered by
+// the bounded claimant: a missing intent loses its index, a missing execution
+// loses both records, and a terminal execution loses only its ready index (the
+// intent remains available for audit). Foreign-instance work is never modified.
+func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, intentKey, readyKey string, instanceID shared.ID) (bool, error) {
+	owned := false
+	err := s.store.WithTx(ctx, func(tx storage.Tx) error {
+		data, err := tx.Get(ctx, intentKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return tx.Delete(ctx, readyKey)
+		}
+		if err != nil {
+			return fmt.Errorf("read dispatch intent %s: %w", intentKey, err)
+		}
+		var intent DispatchIntent
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return fmt.Errorf("decode dispatch intent %s: %w", intentKey, err)
+		}
+		if intent.ExecutionID == "" || intent.CapabilityID == "" || intent.AttemptID == "" {
+			return fmt.Errorf("dispatch intent %s has incomplete identity", intentKey)
+		}
+		executionKey, err := s.key(intent.ExecutionID)
+		if err != nil {
+			return fmt.Errorf("resolve execution for dispatch intent %s: %w", intentKey, err)
+		}
+		executionData, err := tx.Get(ctx, executionKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			if err := tx.Delete(ctx, intentKey); err != nil {
+				return fmt.Errorf("delete orphan dispatch intent %s: %w", intentKey, err)
+			}
+			return tx.Delete(ctx, readyKey)
+		}
+		if err != nil {
+			return fmt.Errorf("read execution %s for dispatch intent %s: %w", intent.ExecutionID, intentKey, err)
+		}
+		execution, err := UnmarshalExecution(executionData)
+		if err != nil {
+			return fmt.Errorf("decode execution %s for dispatch intent %s: %w", intent.ExecutionID, intentKey, err)
+		}
+		if execution.ID != intent.ExecutionID {
+			return fmt.Errorf("dispatch intent %s references execution %s but snapshot contains %s", intentKey, intent.ExecutionID, execution.ID)
+		}
+		if execution.IsTerminal() {
+			return tx.Delete(ctx, readyKey)
+		}
+		owned = execution.InstanceID == instanceID
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("read dispatch intent %s: %w", intentKey, err)
+		return false, err
 	}
-	var intent DispatchIntent
-	if err := json.Unmarshal(data, &intent); err != nil {
-		return false, fmt.Errorf("decode dispatch intent %s: %w", intentKey, err)
-	}
-	if intent.ExecutionID == "" {
-		return false, nil
-	}
-	exec, err := s.Get(ctx, intent.ExecutionID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read execution %s for dispatch intent %s: %w", intent.ExecutionID, intentKey, err)
-	}
-	return exec.InstanceID == instanceID, nil
+	return owned, nil
 }
 
 // releaseClaimedDispatchIntents releases every intent in claimed behind owner's

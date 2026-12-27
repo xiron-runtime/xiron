@@ -264,6 +264,109 @@ func mustDispatchIntentKey(t *testing.T, executionID, capabilityID, attemptID sh
 	return key
 }
 
+func TestClaimReadyDispatchIntentsRepairsOrphanedRecords(t *testing.T) {
+	ctx := context.Background()
+	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_a"))
+	attempt := shared.NewID("attempt_")
+	intent := NewDispatchIntent(exec.ID, shared.ID("cap_a"), attempt)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	intentKey := mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)
+	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		t.Fatalf("dispatchReadyKey: %v", err)
+	}
+
+	// Simulate a legacy/incomplete deletion that removed the snapshot but left
+	// the execution-owned dispatch records behind.
+	executionKey, err := store.key(exec.ID)
+	if err != nil {
+		t.Fatalf("execution key: %v", err)
+	}
+	if err := raw.Delete(ctx, executionKey); err != nil {
+		t.Fatalf("delete execution snapshot: %v", err)
+	}
+	claimed, err := store.ClaimReadyDispatchIntents(ctx, exec.InstanceID, "worker-a", time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents for orphan: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed orphaned dispatch intents: %+v", claimed)
+	}
+	if _, err := raw.Get(ctx, intentKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("orphaned intent remains: %v", err)
+	}
+	if _, err := raw.Get(ctx, readyKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("orphaned ready index remains: %v", err)
+	}
+}
+
+func TestClaimReadyDispatchIntentsRemovesDanglingReadyIndex(t *testing.T) {
+	ctx := context.Background()
+	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_a"))
+	attempt := shared.NewID("attempt_")
+	intent := NewDispatchIntent(exec.ID, shared.ID("cap_a"), attempt)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	intentKey := mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)
+	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		t.Fatalf("dispatchReadyKey: %v", err)
+	}
+	if err := raw.Delete(ctx, intentKey); err != nil {
+		t.Fatalf("delete intent record: %v", err)
+	}
+	claimed, err := store.ClaimReadyDispatchIntents(ctx, exec.InstanceID, "worker-a", time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents for dangling index: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed dangling ready index: %+v", claimed)
+	}
+	if _, err := raw.Get(ctx, readyKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("dangling ready index remains: %v", err)
+	}
+}
+
+func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *testing.T) {
+	ctx := context.Background()
+	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_a"))
+	attempt := shared.NewID("attempt_")
+	intent := NewDispatchIntent(exec.ID, shared.ID("cap_a"), attempt)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
+		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	if !exec.MarkCompleted() {
+		t.Fatal("MarkCompleted returned false")
+	}
+	if err := store.Save(ctx, exec); err != nil {
+		t.Fatalf("Save terminal execution: %v", err)
+	}
+	// Recreate a stale ready entry to exercise repair of pre-existing state.
+	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		t.Fatalf("dispatchReadyKey: %v", err)
+	}
+	if err := raw.Put(ctx, readyKey, []byte{1}); err != nil {
+		t.Fatalf("restore stale ready index: %v", err)
+	}
+	claimed, err := store.ClaimReadyDispatchIntents(ctx, exec.InstanceID, "worker-a", time.Minute, 10)
+	if err != nil {
+		t.Fatalf("ClaimReadyDispatchIntents for terminal execution: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed terminal dispatch intent: %+v", claimed)
+	}
+	if _, err := raw.Get(ctx, readyKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("terminal ready index remains: %v", err)
+	}
+	if _, err := raw.Get(ctx, mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)); err != nil {
+		t.Fatalf("terminal intent was not retained: %v", err)
+	}
+}
+
 func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	ctx := context.Background()
 	store, exec, raw := newStoredWaitExecution(t, shared.ID("cap_a"))

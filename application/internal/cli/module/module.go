@@ -3,7 +3,6 @@ package module
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -40,11 +39,7 @@ func newInstallCommand() *cobra.Command {
 			if len(registryRoots) == 0 {
 				return fmt.Errorf("at least one --registry name=path is required for offline lockfile restoration")
 			}
-			if lockPath == "" {
-				lockPath = filepath.Join(cfg.ProjectDir, modulelock.FileName)
-			} else if !filepath.IsAbs(lockPath) {
-				lockPath = filepath.Join(cfg.ProjectDir, lockPath)
-			}
+			lockPath = projectLockPath(cfg.ProjectDir, lockPath)
 			lock, err := modulelock.ReadFile(lockPath)
 			if err != nil {
 				return fmt.Errorf("read Module lockfile: %w", err)
@@ -97,4 +92,3 @@ func projectLockPath(projectRoot, configured string) string {
 	return filepath.Join(projectRoot, configured)
 }
 
-var _ = os.PathSeparator

@@ -109,7 +109,9 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	}
 
 	stage, err := os.MkdirTemp(modulePath, ".install-stage-*")
-	if err != nil { return "", false, err }
+	if err != nil {
+		return "", false, err
+	}
 	defer os.RemoveAll(stage)
 	limits := artifact.ArchiveLimits{MaxEntries: installMaxEntries, MaxTotalBytes: installMaxBytes, MaxFileBytes: installMaxFileBytes, MaxPathBytes: 4096, MaxPathDepth: 32}
 	if err := artifact.ExtractTarGzContextWithLimits(ctx, object, stage, limits); err != nil {
@@ -173,7 +175,9 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil { return "", false, err }
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if err := os.Rename(stage, versionPath); err != nil {
 		if info, statErr := os.Lstat(versionPath); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			return "", false, fmt.Errorf("%w: installation destination appeared concurrently", ErrIntegrityConflict)

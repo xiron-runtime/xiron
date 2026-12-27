@@ -118,7 +118,10 @@ func ensureRealDirectory(path string) error {
 }
 
 func ensureDirectoryChain(parent, child string) error {
-	if !filepath.IsLocal(filepath.Rel(parent, child)) { return fmt.Errorf("%w: invalid installation path", ErrInvalidLock) }
+	relative, err := filepath.Rel(parent, child)
+	if err != nil || !filepath.IsLocal(relative) {
+		return fmt.Errorf("%w: invalid installation path", ErrInvalidLock)
+	}
 	if err := os.Mkdir(child, 0o755); err != nil && !errors.Is(err, os.ErrExist) { return err }
 	info, err := os.Lstat(child)
 	if err != nil { return err }

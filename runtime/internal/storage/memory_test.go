@@ -181,3 +181,77 @@ func TestMemoryStoreClosedRejectsOperations(t *testing.T) {
 		t.Fatalf("get after close = %v, want ErrClosed", err)
 	}
 }
+
+
+func TestMemoryStoreTransactionPanicRollsBackAndPreservesPanic(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	defer store.Close()
+
+	if err := store.Put(ctx, "existing", []byte("before")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	wantPanic := errors.New("transaction panic")
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = store.WithTx(ctx, func(tx Tx) error {
+			if err := tx.Put(ctx, "existing", []byte("after")); err != nil {
+				return err
+			}
+			if err := tx.Put(ctx, "new", []byte("value")); err != nil {
+				return err
+			}
+			panic(wantPanic)
+		})
+	}()
+	if recovered != wantPanic {
+		t.Fatalf("recovered panic = %#v, want original panic %#v", recovered, wantPanic)
+	}
+	if got, err := store.Get(ctx, "existing"); err != nil || string(got) != "before" {
+		t.Fatalf("existing value after panic = %q, %v; want before", got, err)
+	}
+	if _, err := store.Get(ctx, "new"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("new value after panic = %v, want ErrNotFound", err)
+	}
+}
+
+func TestMemoryStoreTimerTransactionPanicRollsBackAndPreservesPanic(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	defer store.Close()
+
+	if err := store.Put(ctx, "existing", []byte("before")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	due := time.Now().UTC().Add(time.Minute)
+	if err := store.PutTimer(ctx, "timer/existing", due, []byte("before")); err != nil {
+		t.Fatalf("put timer: %v", err)
+	}
+	wantPanic := errors.New("timer transaction panic")
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = store.WithTimer(ctx, func(tx TimerTx) error {
+			if err := tx.Put(ctx, "existing", []byte("after")); err != nil {
+				return err
+			}
+			if err := tx.PutTimer(ctx, "timer/new", due, []byte("new")); err != nil {
+				return err
+			}
+			panic(wantPanic)
+		})
+	}()
+	if recovered != wantPanic {
+		t.Fatalf("recovered panic = %#v, want original panic %#v", recovered, wantPanic)
+	}
+	if got, err := store.Get(ctx, "existing"); err != nil || string(got) != "before" {
+		t.Fatalf("existing value after panic = %q, %v; want before", got, err)
+	}
+	if _, err := store.GetTimer(ctx, "timer/new"); !errors.Is(err, ErrTimerNotFound) {
+		t.Fatalf("new timer after panic = %v, want ErrTimerNotFound", err)
+	}
+	if got, err := store.GetTimer(ctx, "timer/existing"); err != nil || string(got) != "before" {
+		t.Fatalf("existing timer after panic = %q, %v; want before", got, err)
+	}
+}

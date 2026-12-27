@@ -186,9 +186,9 @@ func (s *MemoryStore) WithTx(ctx context.Context, fn func(Tx) error) error {
 		rolledBack = true
 	}
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			rollback()
-			panic(recover())
+			panic(recovered)
 		}
 	}()
 	if err := fn(memoryTx{store: s}); err != nil {
@@ -232,9 +232,9 @@ func (s *MemoryStore) WithTimer(ctx context.Context, fn func(TimerTx) error) err
 		rolledBack = true
 	}
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			rollback()
-			panic(recover())
+			panic(recovered)
 		}
 	}()
 	if err := fn(memoryTimerTx{store: s}); err != nil {

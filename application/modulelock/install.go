@@ -103,6 +103,9 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
 			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
 		}
+		if err := verifyInstalledArtifacts(ctx, versionPath, moduleID, module); err != nil {
+			return "", false, fmt.Errorf("verify existing Module installation: %w", err)
+		}
 		return versionPath, true, nil
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return "", false, statErr
@@ -217,4 +220,54 @@ func ensureDirectoryChain(parent, child string) error {
 		return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child)
 	}
 	return nil
+}
+
+func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
+	manifestPath := filepath.Join(root, LocalManifestFile)
+	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
+	if err != nil {
+		return err
+	}
+	var manifest localModuleManifest
+	decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return fmt.Errorf("%w: decode installed manifest: %v", ErrInvalidLock, err)
+	}
+	if manifest.APIVersion != "xiron/module/v1" || manifest.Kind != "module" ||
+		manifest.Metadata.Name != moduleID || manifest.Metadata.Version != module.Version ||
+		len(manifest.Executors) != len(module.Executors) {
+		return fmt.Errorf("%w: installed manifest identity or Executor set differs from lock", ErrInvalidLock)
+	}
+	for executorID, lockedExecutor := range module.Executors {
+		packaged, exists := manifest.Executors[executorID]
+		if !exists || packaged.Runtime.Protocol != lockedExecutor.Protocol ||
+			packaged.Runtime.Kind != lockedExecutor.Runtime || len(packaged.Artifacts) != len(lockedExecutor.Artifacts) {
+			return fmt.Errorf("%w: installed Executor %s metadata differs from lock", ErrInvalidLock, executorID)
+		}
+		for target, digest := range lockedExecutor.Artifacts {
+			packagedArtifact, exists := packaged.Artifacts[target]
+			if !exists || packagedArtifact.SHA256 != digest || packagedArtifact.Path == "" ||
+				strings.Contains(packagedArtifact.Path, "\\") || strings.HasPrefix(packagedArtifact.Path, "/") ||
+				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
+				return fmt.Errorf("%w: installed Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
+			}
+			path := filepath.Join(root, filepath.FromSlash(packagedArtifact.Path))
+			info, err := os.Lstat(path)
+			if err != nil {
+				return fmt.Errorf("inspect installed Executor artifact %s: %w", target, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return fmt.Errorf("%w: installed Executor artifact %s is not a regular file", ErrInvalidLock, target)
+			}
+			actual, err := artifact.DigestFileContext(ctx, path)
+			if err != nil {
+				return err
+			}
+			if actual != digest {
+				return fmt.Errorf("%w: installed Executor artifact %s digest differs from lock", artifact.ErrChecksumMismatch, target)
+			}
+		}
+	}
+	return ctx.Err()
 }

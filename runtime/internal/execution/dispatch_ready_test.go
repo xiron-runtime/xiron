@@ -545,8 +545,8 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 			if len(claimed) != 1 || claimed[0].ExecutionID != ready.ExecutionID {
 				t.Fatalf("claimed = %v, want only exec_c", claimed)
 			}
-			if got := counter.executionReads(); got != 5 {
-				t.Fatalf("execution reads after second pass = %d, want 5", got)
+			if got := counter.executionReads(); got != 4 {
+				t.Fatalf("execution reads after second pass = %d, want 4", got)
 			}
 
 			// Foreign work stays discoverable and is claimed only by its owner.
@@ -557,8 +557,8 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 			if len(claimed) != 1 || claimed[0].ExecutionID != foreign.ExecutionID {
 				t.Fatalf("claimed = %v, want only exec_a", claimed)
 			}
-			if got := counter.executionReads(); got != 8 {
-				t.Fatalf("execution reads after third pass = %d, want 8", got)
+			if got := counter.executionReads(); got != 5 {
+				t.Fatalf("execution reads after third pass = %d, want 5", got)
 			}
 		})
 	}
@@ -584,6 +584,17 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	if err := store.Put(ctx, staleReadyKey, []byte("missing-intent")); err != nil {
 		t.Fatalf("write stale ready key: %v", err)
 	}
+	// Corrupt scoped entries simulate legacy/malformed index state that must be
+	// retired by the instance claimant without scanning the global namespace.
+	for _, candidate := range []*DispatchIntent{orphan, stale} {
+		scopedKey, err := dispatchReadyInstanceKey("inst_test", candidate.ExecutionID, candidate.CapabilityID, candidate.AttemptID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Put(ctx, scopedKey, []byte("stale")); err != nil {
+			t.Fatalf("write stale scoped ready key: %v", err)
+		}
+	}
 
 	claimed, err := s.ClaimReadyDispatchIntents(ctx, "inst_test", "reconciler", time.Minute, 10)
 	if err != nil {
@@ -594,6 +605,9 @@ func TestClaimReadyDispatchIntentsSkipsUnattributedIntents(t *testing.T) {
 	}
 	if _, err := readDispatchIntent(t, store, orphan); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("orphan intent = %v, want cleanup as ErrNotFound", err)
+	}
+	if _, err := store.Get(ctx, staleReadyKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stale legacy ready index = %v, want cleanup", err)
 	}
 	stored, err := readDispatchIntent(t, store, noInstance)
 	if err != nil {

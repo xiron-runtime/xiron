@@ -2087,12 +2087,21 @@ func clearWaitTimersForExecutionInTx(ctx context.Context, tx storage.TimerTx, ex
 			all, err = tx.ListTimers(ctx, prefix)
 			if err == nil {
 				for _, key := range all {
-					if key > cursor { keys = append(keys, key); if len(keys) == pageSize { break } }
+					if key > cursor {
+						keys = append(keys, key)
+						if len(keys) == pageSize {
+							break
+						}
+					}
 				}
 			}
 		}
-		if err != nil { return fmt.Errorf("list wait timers for terminal execution %s: %w", executionID, err) }
-		if len(keys) == 0 { return nil }
+		if err != nil {
+			return fmt.Errorf("list wait timers for terminal execution %s: %w", executionID, err)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
 		for _, key := range keys {
 			cursor = key
 			if err := tx.DeleteTimer(ctx, key); err != nil {
@@ -2102,7 +2111,9 @@ func clearWaitTimersForExecutionInTx(ctx context.Context, tx storage.TimerTx, ex
 				return fmt.Errorf("delete wait due index for terminal execution %s: %w", executionID, err)
 			}
 		}
-		if len(keys) < pageSize { return nil }
+		if len(keys) < pageSize {
+			return nil
+		}
 	}
 }
 

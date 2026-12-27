@@ -598,6 +598,34 @@ func TestReconcileForeignIntentDoesNotReleaseForeignClaimButCleansVerifiedOwnedT
 	}
 }
 
+func TestReconcileCleanupRetainsClaimWhenOwnershipLookupFails(t *testing.T) {
+	r, claimer, lookup, bus, first, _ := testFixture(t, "inst_own")
+	foreignExec := testExecution(t, "inst_foreign", map[string]any{"foreign": true})
+	unverifiedExec := testExecution(t, "inst_own", map[string]any{"unverified": true})
+	foreign := executionmodel.NewDispatchIntent(foreignExec.ID, "cap", foreignExec.AttemptID)
+	unverified := executionmodel.NewDispatchIntent(unverifiedExec.ID, "cap", unverifiedExec.AttemptID)
+	claimer.ready = []*executionmodel.DispatchIntent{first, foreign, unverified}
+	lookup.executions[foreignExec.ID] = foreignExec
+	lookup.failFor = unverifiedExec.ID
+
+	if err := r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, releases, _, _ := claimer.snapshot()
+	for _, release := range releases {
+		if release.executionID == foreign.ExecutionID || release.executionID == unverified.ExecutionID {
+			t.Fatalf("released claim without verified local ownership: %+v", release)
+		}
+	}
+	if unverified.Owner == "" || unverified.LeaseExpiresAt == nil {
+		t.Fatal("unverified claim was mutated; it must remain leased until expiry or a later verified cleanup")
+	}
+	events, _ := bus.snapshot()
+	if len(events) != 1 {
+		t.Fatalf("published events = %d, want only the initial owned event", len(events))
+	}
+}
+
 func TestReconcileRetriesTransientReleaseFailureWithBoundedCleanup(t *testing.T) {
 	r, claimer, _, bus, intent, _ := testFixture(t, "inst_own")
 	claimer.releaseFailures = 1

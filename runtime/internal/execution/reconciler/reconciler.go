@@ -189,7 +189,17 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				continue
 			}
 			exec, lookupErr := r.executions.Get(cleanupCtx, candidate.ExecutionID)
-			if lookupErr == nil && exec != nil && exec.InstanceID != r.cfg.InstanceID {
+			// Cleanup must fail closed. A failed or empty ownership lookup is
+			// not evidence that this instance owns the claim; releasing it could
+			// mutate another instance's durable dispatch intent.
+			if lookupErr != nil || exec == nil {
+				r.cfg.Logger.Warn("retain dispatch claim because ownership could not be verified",
+					slog.String("instance", string(r.cfg.InstanceID)),
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.Any("lookup_error", lookupErr))
+				continue
+			}
+			if exec.InstanceID != r.cfg.InstanceID {
 				r.cfg.Logger.Error("foreign dispatch intent returned by claim",
 					slog.String("instance", string(r.cfg.InstanceID)),
 					slog.String("execution_id", string(candidate.ExecutionID)),

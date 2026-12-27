@@ -1152,8 +1152,12 @@ func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instan
 				if pointedOwner != string(instanceID) || pointedTimer != timerKey {
 					return fmt.Errorf("wait due lookup %s points to %s/%s, not %s/%s", lookupKey, pointedOwner, pointedTimer, instanceID, timerKey)
 				}
-				// A newer canonical pointer wins over a stale legacy index.
-				return tx.Delete(ctx, indexKey)
+				if _, targetErr := tx.Get(ctx, string(currentLookup)); targetErr == nil {
+					// A newer canonical pointer wins over a stale legacy index.
+					return tx.Delete(ctx, indexKey)
+				} else if !errors.Is(targetErr, storage.ErrNotFound) {
+					return fmt.Errorf("verify current wait due lookup target %s: %w", currentLookup, targetErr)
+				}
 			}
 			if lookupErr != nil && !errors.Is(lookupErr, storage.ErrNotFound) {
 				return fmt.Errorf("read current wait due lookup %s: %w", lookupKey, lookupErr)

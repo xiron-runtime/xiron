@@ -433,7 +433,9 @@ func reconcileAdoptedDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, 
 			for _, key := range all {
 				if key > cursor {
 					page = append(page, key)
-					if len(page) == pageSize { break }
+					if len(page) == pageSize {
+						break
+					}
 				}
 			}
 			return page, nil
@@ -441,21 +443,39 @@ func reconcileAdoptedDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, 
 		if err != nil {
 			return fmt.Errorf("list dispatch intents for adoption of %s: %w", execution.ID, err)
 		}
-		if len(keys) == 0 { return nil }
+		if len(keys) == 0 {
+			return nil
+		}
 		for _, intentKey := range keys {
 			cursor = intentKey
 			data, err := tx.Get(ctx, intentKey)
-			if errors.Is(err, storage.ErrNotFound) { continue }
-			if err != nil { return fmt.Errorf("read dispatch intent %s during adoption: %w", intentKey, err) }
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read dispatch intent %s during adoption: %w", intentKey, err)
+			}
 			var intent DispatchIntent
-			if err := json.Unmarshal(data, &intent); err != nil { return fmt.Errorf("decode dispatch intent %s during adoption: %w", intentKey, err) }
-			if intent.ExecutionID != execution.ID { return fmt.Errorf("dispatch intent %s belongs to execution %s, expected %s", intentKey, intent.ExecutionID, execution.ID) }
-			if !intent.ReadyToRun { continue }
+			if err := json.Unmarshal(data, &intent); err != nil {
+				return fmt.Errorf("decode dispatch intent %s during adoption: %w", intentKey, err)
+			}
+			if intent.ExecutionID != execution.ID {
+				return fmt.Errorf("dispatch intent %s belongs to execution %s, expected %s", intentKey, intent.ExecutionID, execution.ID)
+			}
+			if !intent.ReadyToRun {
+				continue
+			}
 			readyKey, err := dispatchReadyInstanceKey(execution.InstanceID, intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
-			if err != nil { return err }
-			if err := tx.Put(ctx, readyKey, []byte(intentKey)); err != nil { return fmt.Errorf("backfill instance ready index %s: %w", readyKey, err) }
+			if err != nil {
+				return err
+			}
+			if err := tx.Put(ctx, readyKey, []byte(intentKey)); err != nil {
+				return fmt.Errorf("backfill instance ready index %s: %w", readyKey, err)
+			}
 		}
-		if len(keys) < pageSize { return nil }
+		if len(keys) < pageSize {
+			return nil
+		}
 	}
 }
 

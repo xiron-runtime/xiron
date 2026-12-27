@@ -248,7 +248,10 @@ func (s *ExecutionStore) SaveClaimedTransition(ctx context.Context, execution *E
 		}
 		nextRevision = next
 		if execution.IsTerminal() {
-			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID); err != nil {
+				return err
+			}
+			return clearWaitTimersForExecutionInTx(ctx, tx, execution.ID)
 		}
 		return nil
 	})
@@ -316,7 +319,10 @@ func (s *ExecutionStore) SaveTransition(ctx context.Context, execution *Executio
 			return err
 		}
 		if execution.IsTerminal() {
-			return clearDispatchReadyIndexInTx(ctx, tx, execution.ID)
+			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID); err != nil {
+				return err
+			}
+			return clearWaitTimersForExecutionInTx(ctx, tx, execution.ID)
 		}
 		return nil
 	})

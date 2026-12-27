@@ -153,6 +153,29 @@ func TestSaveClaimedTerminalTransitionClearsReadyDispatchIndex(t *testing.T) {
 	}
 }
 
+
+func TestSaveClaimedTerminalTransitionClearsWaitTimersAndDueIndexes(t *testing.T) {
+	ctx := context.Background()
+	store, execution, raw := newStoredWaitExecution(t, "cap_a")
+	capabilityID := shared.ID("cap_a")
+	attemptID, _ := execution.AttemptIdentity()
+	intent := NewDispatchIntent(execution.ID, capabilityID, attemptID)
+	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil { t.Fatalf("EnqueueDispatchIntent: %v", err) }
+	if _, won, err := store.ClaimDispatchIntent(ctx, intent, "worker-a", time.Minute); err != nil || !won { t.Fatalf("ClaimDispatchIntent: won=%v err=%v", won, err) }
+	makeRunning(t, execution, capabilityID)
+	dueAt := time.Now().UTC().Add(time.Hour)
+	timerAttempt := shared.NewID("attempt_")
+	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: execution.ID, CapabilityID: capabilityID, AttemptID: timerAttempt})
+	if err != nil { t.Fatalf("EncodeWaitTimer: %v", err) }
+	timerKey, timerWrite := waitTimerFixture(t, execution, capabilityID, timerAttempt, dueAt, payload)
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: execution, Effects: WaitEffects{PutTimers: []WaitTimerWrite{timerWrite}}}); err != nil { t.Fatalf("persist timer: %v", err) }
+	if !execution.MarkCompleted() { t.Fatal("MarkCompleted returned false") }
+	if err := store.SaveClaimedTransition(ctx, execution, capabilityID, attemptID, "worker-a", "", 0); err != nil { t.Fatalf("SaveClaimedTransition: %v", err) }
+	if keys, err := raw.ListTimers(ctx, "timers/"+string(execution.ID)+"/"); err != nil || len(keys) != 0 { t.Fatalf("terminal claimed transition retained timers %v, err=%v", keys, err) }
+	lookup, err := storage.WaitDueLookupKey(timerKey); if err != nil { t.Fatal(err) }
+	if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) { t.Fatalf("terminal claimed transition retained due lookup %s: %v", lookup, err) }
+}
+
 // TestSaveTerminalExecutionClearsReadyDispatchIndex covers callers that persist
 // terminal snapshots through the generic repository Save method rather than a
 // composite scheduler transition. The ready index must have the same terminal
@@ -725,6 +748,29 @@ func TestSignalDeliveryPayloadHashIsCanonical(t *testing.T) {
 	if _, err := NewSignalDelivery("exec_1", "cap_1", "", "approval", "", nil); err == nil {
 		t.Fatal("delivery without an ID was accepted")
 	}
+}
+
+
+func TestSaveTerminalTransitionClearsWaitTimersAndDueIndexes(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	lease, err := raw.AcquireOwnerLease(ctx, "owner-terminal", storage.OwnerRoleProject)
+	if err != nil { t.Fatalf("AcquireOwnerLease: %v", err) }
+	store := NewExecutionStore(raw)
+	execution := newWaitExecution(t, shared.ID("cap_a"))
+	if err := store.Add(ctx, execution); err != nil { t.Fatalf("Add: %v", err) }
+	makeRunning(t, execution, shared.ID("cap_a"))
+	dueAt := time.Now().UTC().Add(time.Hour)
+	attempt := shared.NewID("attempt_")
+	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: execution.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt})
+	if err != nil { t.Fatalf("EncodeWaitTimer: %v", err) }
+	timerKey, timerWrite := waitTimerFixture(t, execution, shared.ID("cap_a"), attempt, dueAt, payload)
+	if _, err := store.SaveWaitTransition(ctx, WaitTransitionRequest{Execution: execution, Effects: WaitEffects{PutTimers: []WaitTimerWrite{timerWrite}}}); err != nil { t.Fatalf("persist timer: %v", err) }
+	if !execution.MarkCompleted() { t.Fatal("MarkCompleted returned false") }
+	if err := store.SaveTransition(ctx, execution, nil, "owner-terminal", lease.Revision); err != nil { t.Fatalf("SaveTransition: %v", err) }
+	if keys, err := raw.ListTimers(ctx, "timers/"+string(execution.ID)+"/"); err != nil || len(keys) != 0 { t.Fatalf("terminal transition retained timers %v, err=%v", keys, err) }
+	lookup, err := storage.WaitDueLookupKey(timerKey); if err != nil { t.Fatal(err) }
+	if _, err := raw.Get(ctx, lookup); !errors.Is(err, storage.ErrNotFound) { t.Fatalf("terminal transition retained due lookup %s: %v", lookup, err) }
 }
 
 func TestSaveTransitionRejectsExpiredOwnerInsideCommitTransaction(t *testing.T) {

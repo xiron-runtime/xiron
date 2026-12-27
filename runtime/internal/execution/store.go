@@ -2414,9 +2414,8 @@ func (s *ExecutionStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, 
 				return err
 			}
 		}
-		claimed, err = tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
+		claimed, err := tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
 		return err
-		/*current, err := tx.GetTimerRecord(ctx, key)*/
 	})
 	return claimed, err
 }

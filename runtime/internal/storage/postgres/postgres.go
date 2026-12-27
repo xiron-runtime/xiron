@@ -526,21 +526,6 @@ func putTimer(ctx context.Context, q querier, key string, dueAt time.Time, data 
 	return nil
 }
 
-func getTimerRecord(ctx context.Context, q querier, key, placeholder string) (storage.Timer, error) {
-	var timer storage.Timer
-	var due sql.NullTime
-	var owner sql.NullString
-	var lease sql.NullTime
-	err := q.QueryRowContext(ctx, "SELECT key, due_at, owner, lease_expires_at, value FROM timer_store WHERE key = "+placeholder, key).
-		Scan(&timer.Key, &due, &owner, &lease, &timer.Data)
-	if errors.Is(err, sql.ErrNoRows) { return storage.Timer{}, fmt.Errorf("%w: %s", storage.ErrTimerNotFound, key) }
-	if err != nil { return storage.Timer{}, fmt.Errorf("postgres get timer record %q: %w", key, err) }
-	if due.Valid { timer.DueAt = due.Time }
-	if owner.Valid { timer.Owner = owner.String }
-	if lease.Valid { timer.LeaseExpiresAt = lease.Time }
-	timer.Data = append([]byte(nil), timer.Data...)
-	return timer, nil
-}
 
 func getTimer(ctx context.Context, q querier, key string) ([]byte, error) {
 	var value []byte

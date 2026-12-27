@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,16 +76,20 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if !openedRootInfo.IsDir() || !os.SameFile(rootInfo, openedRootInfo) {
 		return nil, fmt.Errorf("%w: CAS object namespace changed while opening", ErrManifestInvalid)
 	}
-	entries, err := namespace.ReadDir(-1)
-	if err != nil {
-		return nil, fmt.Errorf("read CAS object namespace: %w", err)
-	}
-
-	result := make([]ObjectInfo, 0, len(entries))
-	for _, entry := range entries {
+	const inventoryPageSize = 256
+	result := make([]ObjectInfo, 0)
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		entries, readErr := namespace.ReadDir(inventoryPageSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, fmt.Errorf("read CAS object namespace: %w", readErr)
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 		name := entry.Name()
 		if strings.HasPrefix(name, ".stage-") {
 			continue
@@ -117,7 +122,11 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 				}
 			}
 		}
-		result = append(result, info)
+			result = append(result, info)
+		}
+		if errors.Is(readErr, io.EOF) || len(entries) == 0 {
+			break
+		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
 	return result, nil

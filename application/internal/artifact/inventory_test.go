@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -94,5 +95,36 @@ func TestFileCASInventoryRejectsSymlinkStoreRoot(t *testing.T) {
 	}
 	if _, err := cas.Inventory(context.Background()); !errors.Is(err, ErrManifestInvalid) {
 		t.Fatalf("Inventory through symlink store root error = %v, want ErrManifestInvalid", err)
+	}
+}
+
+func TestFileCASInventoryReadsLargeNamespacesInBoundedPages(t *testing.T) {
+	root := t.TempDir()
+	cas, err := NewFileCAS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 600
+	namespace := filepath.Join(root, "sha256")
+	if err := os.MkdirAll(namespace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < count; i++ {
+		name := fmt.Sprintf("unsafe-%04d", i)
+		if err := os.WriteFile(filepath.Join(namespace, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects, err := cas.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != count {
+		t.Fatalf("inventory entries = %d, want %d", len(objects), count)
+	}
+	for i := 1; i < len(objects); i++ {
+		if objects[i-1].Path > objects[i].Path {
+			t.Fatalf("inventory is not sorted at %d: %q before %q", i, objects[i-1].Path, objects[i].Path)
+		}
 	}
 }

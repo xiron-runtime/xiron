@@ -23,9 +23,14 @@ type CandidateSource interface {
 // A failure from any source other than ErrRegistryNotFound aborts resolution:
 // silently skipping an unavailable higher-priority source could change the
 // selected release and make the result dependent on transient network state.
+type registryEntry struct {
+	name   string
+	source CandidateSource
+}
+
 type RegistrySet struct {
 	mu      sync.RWMutex
-	sources []CandidateSource
+	sources []registryEntry
 	names   map[string]struct{}
 }
 
@@ -62,7 +67,7 @@ func (r *RegistrySet) Add(source CandidateSource) error {
 		return fmt.Errorf("Module registry source %q is already configured", name)
 	}
 	r.names[name] = struct{}{}
-	r.sources = append(r.sources, source)
+	r.sources = append(r.sources, registryEntry{name: name, source: source})
 	return nil
 }
 
@@ -75,7 +80,7 @@ func (r *RegistrySet) Names() []string {
 	defer r.mu.RUnlock()
 	names := make([]string, len(r.sources))
 	for i, source := range r.sources {
-		names[i] = source.Name()
+		names[i] = source.name
 	}
 	return names
 }
@@ -87,11 +92,14 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 	if ctx == nil {
 		return nil, errors.New("Module registry query context is nil")
 	}
+	if err := ValidateID(id); err != nil {
+		return nil, fmt.Errorf("invalid Module registry query ID: %w", err)
+	}
 	if r == nil {
 		return nil, fmt.Errorf("%w: no Module registries configured", ErrRegistryNotFound)
 	}
 	r.mu.RLock()
-	sources := append([]CandidateSource(nil), r.sources...)
+	sources := append([]registryEntry(nil), r.sources...)
 	r.mu.RUnlock()
 	if len(sources) == 0 {
 		return nil, fmt.Errorf("%w: no Module registries configured", ErrRegistryNotFound)
@@ -100,20 +108,20 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 		return nil, err
 	}
 	var candidates []Candidate
-	for priority, source := range sources {
+	for priority, entry := range sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		found, err := source.Candidates(ctx, id)
+		found, err := entry.source.Candidates(ctx, id)
 		if err != nil {
 			if errors.Is(err, ErrRegistryNotFound) {
 				continue
 			}
-			return nil, fmt.Errorf("query Module registry %s for %s: %w", source.Name(), id, err)
+			return nil, fmt.Errorf("query Module registry %s for %s: %w", entry.name, id, err)
 		}
 		for _, candidate := range found {
 			candidate.Priority = priority
-			candidate.Module.Registry = source.Name()
+			candidate.Module.Registry = entry.name
 			candidates = append(candidates, candidate)
 		}
 	}

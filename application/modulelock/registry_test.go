@@ -154,3 +154,29 @@ func TestRegistrySetCanAddSourcesWhileQueriesUseStableSnapshot(t *testing.T) {
 		t.Fatalf("after Add candidates = %#v", got)
 	}
 }
+
+func TestRegistrySetFreezesSourceNameAndValidatesModuleID(t *testing.T) {
+	source := &testCandidateSource{name: "stable", items: []Candidate{candidate("1.0.0", "1.0.0", "origin", map[string]string{})}}
+	set, err := NewRegistrySet(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.name = "mutated"
+	names := set.Names()
+	if len(names) != 1 || names[0] != "stable" {
+		t.Fatalf("source names = %v, want stable configured identity", names)
+	}
+	got, err := set.Candidates(context.Background(), "@acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Module.Registry != "stable" {
+		t.Fatalf("registry provenance = %q, want stable", got[0].Module.Registry)
+	}
+	if _, err := set.Candidates(context.Background(), "acme/app"); err == nil {
+		t.Fatal("non-canonical Module ID must be rejected before querying sources")
+	}
+	if source.calls != 1 {
+		t.Fatalf("source calls = %d, want only valid query", source.calls)
+	}
+}

@@ -2500,6 +2500,44 @@ func (s *ExecutionStore) DeleteWaitTimerOwnedFenced(ctx context.Context, key, ow
 	return deleted, err
 }
 
+
+// DeleteWaitTimerOwnedBeforeFenced removes a timer and its due-index entry
+// only while both the runtime owner fence and the timer lease are still live.
+// It is used by cleanup paths that may run after a worker has been delayed.
+func (s *ExecutionStore) DeleteWaitTimerOwnedBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	if err := validateRuntimeFence(runtimeOwnerID, revision); err != nil {
+		return false, err
+	}
+	if key == "" {
+		return false, fmt.Errorf("wait timer key is required")
+	}
+	if owner == "" {
+		return false, storage.ErrTimerOwnerEmpty
+	}
+	if now.IsZero() {
+		return false, fmt.Errorf("wait timer lease-check time is required")
+	}
+	deleted := false
+	err := s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		if revision != 0 {
+			if err := storage.ClaimFencingTx(ctx, tx, runtimeOwnerID, revision); err != nil {
+				return err
+			}
+		}
+		ok, err := tx.DeleteTimerOwnedBefore(ctx, key, owner, now)
+		if err != nil || !ok {
+			deleted = ok
+			return err
+		}
+		if err := deleteWaitDueIndexInTx(ctx, tx, key); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
 // validateRuntimeFence rejects partial fencing identities while preserving
 // explicit ownerless calls used by non-durable and isolated storage tests.
 func validateRuntimeFence(ownerID string, revision uint64) error {

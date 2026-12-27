@@ -143,6 +143,46 @@ func TestPollDueTimersPreservesTimerWhenCommitLeaseIsLost(t *testing.T) {
 	}
 }
 
+func TestDiscardClaimedTimerPreservesExpiredLease(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := newTimerOwnerToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.waitStore.ClaimWaitTimerFenced(h.ctx, key, owner, time.Millisecond, "", 0)
+	if err != nil || !claimed {
+		t.Fatalf("ClaimWaitTimerFenced = (%v, %v), want (true, nil)", claimed, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := sched.discardClaimedTimer(h.ctx, key, owner); err != nil {
+		t.Fatalf("discardClaimedTimer: %v", err)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); err != nil {
+		t.Fatalf("expired timer was deleted: %v", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); err != nil {
+		t.Fatalf("due index was removed: %v", err)
+	}
+	if reverse, err := h.raw.Get(h.ctx, lookupKey); err != nil || string(reverse) != indexKey {
+		t.Fatalf("due reverse lookup = %q, %v; want %q", reverse, err, indexKey)
+	}
+}
+
 func TestPollDueTimersResumesElapsedTimer(t *testing.T) {
 	h := newWaitHarness(t)
 	capture := &fencingCaptureStore{ExecutionStore: h.store}

@@ -114,7 +114,9 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 				return nil
 			}
 			first, err := lister.ListAfter(ctx, prefix, "", 2)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			if want := []string{prefix + "a", prefix + "b"}; !reflect.DeepEqual(first, want) {
 				t.Fatalf("first page = %v, want %v", first, want)
 			}
@@ -125,7 +127,9 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 				}
 			}
 			second, err := lister.ListAfter(ctx, prefix, cursor, 2)
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			if want := []string{prefix + "c", prefix + "d"}; !reflect.DeepEqual(second, want) {
 				t.Fatalf("second page after deletion = %v, want %v", second, want)
 			}

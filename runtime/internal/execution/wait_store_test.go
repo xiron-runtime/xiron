@@ -274,13 +274,6 @@ func TestClaimReadyDispatchIntentsRepairsOrphanedRecords(t *testing.T) {
 	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("EnqueueDispatchIntent: %v", err)
 	}
-	// Populate enough dispatch intents to cross multiple bounded cleanup pages.
-	for i := 0; i < 300; i++ {
-		bulk := NewDispatchIntent(exec.ID, shared.ID(fmt.Sprintf("cap_bulk_%03d", i)), shared.ID(fmt.Sprintf("attempt_bulk_%03d", i)))
-		if err := store.EnqueueDispatchIntent(ctx, bulk); err != nil {
-			t.Fatalf("EnqueueDispatchIntent bulk %d: %v", i, err)
-		}
-	}
 	intentKey := mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)
 	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
 	if err != nil {
@@ -384,6 +377,13 @@ func TestDeleteExecutionClearsDispatchAndWaitIndexes(t *testing.T) {
 	intent := NewDispatchIntent(exec.ID, shared.ID("cap_a"), attempt)
 	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("EnqueueDispatchIntent: %v", err)
+	}
+	// Populate enough dispatch intents to cross multiple bounded cleanup pages.
+	for i := 0; i < 300; i++ {
+		bulk := NewDispatchIntent(exec.ID, shared.ID(fmt.Sprintf("cap_bulk_%03d", i)), shared.ID(fmt.Sprintf("attempt_bulk_%03d", i)))
+		if err := store.EnqueueDispatchIntent(ctx, bulk); err != nil {
+			t.Fatalf("EnqueueDispatchIntent bulk %d: %v", i, err)
+		}
 	}
 	dueAt := time.Now().UTC().Add(time.Hour)
 	payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: exec.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt})

@@ -1718,13 +1718,13 @@ func TestDueWaitTimersPreservesDuplicateWhenReverseTargetIsMalformed(t *testing.
 	}
 }
 
-
 type replacingTimerReadStore struct {
 	storage.Store
 	once        sync.Once
 	timerKey    string
 	replacement []byte
 	dueAt       time.Time
+	replaceErr  error
 }
 
 func (s *replacingTimerReadStore) GetTimer(ctx context.Context, key string) ([]byte, error) {
@@ -1733,10 +1733,11 @@ func (s *replacingTimerReadStore) GetTimer(ctx context.Context, key string) ([]b
 		return data, err
 	}
 	s.once.Do(func() {
-		if replaceErr := s.Store.PutTimer(ctx, key, s.dueAt, s.replacement); replaceErr != nil {
-			panic(replaceErr)
-		}
+		s.replaceErr = s.Store.PutTimer(ctx, key, s.dueAt, s.replacement)
 	})
+	if s.replaceErr != nil {
+		return nil, s.replaceErr
+	}
 	return data, nil
 }
 

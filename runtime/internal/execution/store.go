@@ -761,7 +761,7 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 // instanceID, ordered by due time then key. It repairs dangling index entries
 // transactionally while leaving live timer claims and leases untouched. The
 // instance-scoped index is hex ordered rather than time ordered, so discovery
-// filters the owned entries by due time and stops after limit matches.
+// scans all owned entries, sorts eligible timers by due time, then applies limit.
 // removeForeignWaitDueIndex removes an instance-scoped index only when the
 // timer still exists and its payload explicitly assigns it to another instance.
 // The timer and index are re-read in one transaction so concurrent reassignment
@@ -836,10 +836,10 @@ func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instance
 	})
 }
 
-// ensureWaitDueLookup repairs a missing reverse pointer only when the exact
-// instance-scoped index and timer still agree inside one transaction. An
-// existing pointer to another valid index for this timer is treated as a
-// concurrent reassignment and is never overwritten.
+// ensureWaitDueLookup reconciles the reverse pointer and returns the timer
+// payload read in the same transaction that validates the index. Returning
+// that payload (rather than an earlier store-level read) prevents discovery
+// from handing a stale timer generation to the scheduler.
 func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) (storage.Timer, bool, error) {
 	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
 	if err != nil {

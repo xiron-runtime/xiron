@@ -542,7 +542,7 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 		err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
 			lister, ok := tx.(storage.TimerPrefixLister)
-			if !ok { t.Skip("backend does not implement optional transactional timer pagination"); return nil }
+			if !ok { t.Fatalf("backend does not implement TimerPrefixLister"); return nil }
 			first, err := lister.ListTimersAfter(ctx, "timers/page/", "", 2)
 			if err != nil { return err }
 			if len(first) != 2 || first[0] != "timers/page/01" || first[1] != "timers/page/02" { t.Fatalf("first page = %v", first) }

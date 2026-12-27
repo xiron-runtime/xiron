@@ -748,6 +748,37 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 	})
 
+	t.Run("expected timer claim fences payload and deadline generation", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		due := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
+		payload := []byte("generation-one")
+		if err := store.PutTimer(ctx, "expected", due, payload); err != nil {
+			t.Fatalf("put timer: %v", err)
+		}
+		claim := func(expectedDue time.Time, expectedData []byte) (bool, error) {
+			var claimed bool
+			err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+				var err error
+				claimed, err = tx.ClaimTimerExpected(ctx, "expected", "worker", time.Hour, expectedDue, expectedData)
+				return err
+			})
+			return claimed, err
+		}
+		if ok, err := claim(due, []byte("stale-payload")); err != nil || ok {
+			t.Fatalf("claim stale payload = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := claim(due.Add(-time.Second), payload); err != nil || ok {
+			t.Fatalf("claim stale deadline = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := claim(due, payload); err != nil || !ok {
+			t.Fatalf("claim matching generation = %v, %v; want true,nil", ok, err)
+		}
+		if ok, err := claim(due, payload); err != nil || ok {
+			t.Fatalf("claim already leased generation = %v, %v; want false,nil", ok, err)
+		}
+	})
+
 	t.Run("timer tx lease fencing and empty owner", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()

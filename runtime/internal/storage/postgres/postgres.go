@@ -609,6 +609,7 @@ func listTimers(ctx context.Context, q querier, prefix string) ([]string, error)
 
 func claimTimerExpected(ctx context.Context, q querier, key, owner string, lease time.Duration, dueAt time.Time, data []byte, now time.Time) (bool, error) {
 	if owner == "" { return false, fmt.Errorf("%w", storage.ErrTimerOwnerEmpty) }
+	if lease <= 0 { return false, fmt.Errorf("timer lease must be positive") }
 	if dueAt.IsZero() || len(data) == 0 { return false, fmt.Errorf("expected timer due time and payload are required") }
 	leaseExpires := now.Add(lease).UTC()
 	res, err := q.ExecContext(ctx,

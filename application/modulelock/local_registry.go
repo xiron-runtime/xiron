@@ -18,8 +18,8 @@ import (
 const (
 	LocalManifestFile  = "xiron.module.json"
 	LocalArchiveSuffix = ".xiron-module.tar.gz"
-	maxLocalManifest  = 4 << 20
-	maxLocalArchive   = 2 << 30
+	maxLocalManifest   = 4 << 20
+	maxLocalArchive    = 2 << 30
 )
 
 func localArchiveFile(moduleName string) string {

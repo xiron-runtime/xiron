@@ -534,6 +534,29 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 	})
 
+	t.Run("transactional timer prefix pagination", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		for _, key := range []string{"timers/page/01", "timers/page/02", "timers/page/03", "timers/page/04", "timers/page/05"} {
+			if err := store.PutTimer(ctx, key, time.Now(), []byte(key)); err != nil { t.Fatalf("put %s: %v", key, err) }
+		}
+		err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+			lister, ok := tx.(storage.TimerPrefixLister)
+			if !ok { t.Skip("backend does not implement optional transactional timer pagination"); return nil }
+			first, err := lister.ListTimersAfter(ctx, "timers/page/", "", 2)
+			if err != nil { return err }
+			if len(first) != 2 || first[0] != "timers/page/01" || first[1] != "timers/page/02" { t.Fatalf("first page = %v", first) }
+			cursor := first[len(first)-1]
+			if err := tx.DeleteTimer(ctx, first[0]); err != nil { return err }
+			if err := tx.DeleteTimer(ctx, first[1]); err != nil { return err }
+			second, err := lister.ListTimersAfter(ctx, "timers/page/", cursor, 2)
+			if err != nil { return err }
+			if len(second) != 2 || second[0] != "timers/page/03" || second[1] != "timers/page/04" { t.Fatalf("second page after deletion = %v", second) }
+			return nil
+		})
+		if err != nil { t.Fatalf("transactional pagination: %v", err) }
+	})
+
 	t.Run("due timers ordered and limited", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()

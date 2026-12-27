@@ -715,7 +715,7 @@ func (s *ExecutionStore) DueWaitTimers(ctx context.Context, now time.Time, limit
 }
 
 func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
-	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	expectedIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		return err
 	}
@@ -767,11 +767,9 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 // The timer and index are re-read in one transaction so concurrent reassignment
 // or timer replacement cannot turn discovery cleanup into a destructive delete.
 func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
-	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
-	if err != nil {
-		return err
-	}
-	if indexKey != expectedIndex {
+	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
+	if err != nil { return err }
+	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}
 	lookupKey, err := storage.WaitDueLookupKey(timerKey)
@@ -841,11 +839,9 @@ func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instance
 // that payload (rather than an earlier store-level read) prevents discovery
 // from handing a stale timer generation to the scheduler.
 func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) (storage.Timer, bool, error) {
-	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
-	if err != nil {
-		return storage.Timer{}, false, err
-	}
-	if indexKey != expectedIndex {
+	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
+	if err != nil { return storage.Timer{}, false, err }
+	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return storage.Timer{}, false, fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}
 	lookupKey, err := storage.WaitDueLookupKey(timerKey)
@@ -963,89 +959,96 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 }
 
 func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceID shared.ID, now time.Time, limit int) ([]storage.Timer, error) {
-	if instanceID == "" {
-		return nil, fmt.Errorf("instance ID is required")
-	}
-	if limit <= 0 {
-		return []storage.Timer{}, nil
-	}
-	prefix, err := storage.WaitDuePrefix(string(instanceID))
-	if err != nil {
-		return nil, err
-	}
-	keys, err := s.store.List(ctx, prefix)
-	if err != nil {
-		return nil, fmt.Errorf("list wait timers for instance %s: %w", instanceID, err)
-	}
+	if instanceID == "" { return nil, fmt.Errorf("instance ID is required") }
+	if limit <= 0 { return []storage.Timer{}, nil }
+	lister, ok := s.store.(storage.PrefixLister)
+	if !ok { return nil, fmt.Errorf("storage backend does not support bounded prefix listing") }
+	if err := s.migrateLegacyWaitDueIndexes(ctx, instanceID); err != nil { return nil, err }
+	prefix, err := storage.WaitDueTimePrefix(string(instanceID))
+	if err != nil { return nil, err }
 	result := make([]storage.Timer, 0, limit)
-	for _, indexKey := range keys {
-		_, timerKey, err := storage.ParseWaitDueKey(indexKey)
-		if err != nil {
-			return nil, err
-		}
-		encodedDue, err := s.store.Get(ctx, indexKey)
-		if err != nil {
-			return nil, fmt.Errorf("read wait timer due time %s: %w", indexKey, err)
-		}
-		dueAt, err := time.Parse(time.RFC3339Nano, string(encodedDue))
-		if err != nil {
-			return nil, fmt.Errorf("decode wait timer due time %s: %w", indexKey, err)
-		}
-		if dueAt.After(now) {
-			continue
-		}
-		data, err := s.store.GetTimer(ctx, timerKey)
-		if errors.Is(err, storage.ErrTimerNotFound) {
-			// A timer removed outside a coordinated transition leaves an orphan
-			// due index. Repair it with an exact transactional ownership check.
-			if cleanupErr := s.removeDanglingWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil {
-				return nil, cleanupErr
+	cursor := ""
+	const pageSize = 128
+	for len(result) < limit {
+		keys, err := lister.ListAfter(ctx, prefix, cursor, pageSize)
+		if err != nil { return nil, fmt.Errorf("list ordered wait timers for instance %s: %w", instanceID, err) }
+		if len(keys) == 0 { break }
+		for _, indexKey := range keys {
+			cursor = indexKey
+			owner, dueAt, timerKey, err := storage.ParseWaitDueTimeKey(indexKey)
+			if err != nil { return nil, err }
+			if owner != string(instanceID) { return nil, fmt.Errorf("wait due time index %q has mismatched instance", indexKey) }
+			if dueAt.After(now) { return result, nil }
+			data, err := s.store.GetTimer(ctx, timerKey)
+			if errors.Is(err, storage.ErrTimerNotFound) {
+				if cleanupErr := s.removeDanglingWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil { return nil, cleanupErr }
+				continue
 			}
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read wait timer %s: %w", timerKey, err)
-		}
-		payload, err := DecodeWaitTimer(data)
-		if err != nil {
-			return nil, fmt.Errorf("decode wait timer %s: %w", timerKey, err)
-		}
-		if err := ValidateWaitTimerIdentity(timerKey, payload); err != nil {
-			return nil, err
-		}
-		// Reject stale instance-scoped indexes that point at an explicitly
-		// foreign timer. Unstamped legacy timers remain eligible for recovery.
-		if payload.InstanceID != "" && payload.InstanceID != instanceID {
-			if cleanupErr := s.removeForeignWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil {
-				return nil, cleanupErr
+			if err != nil { return nil, fmt.Errorf("read wait timer %s: %w", timerKey, err) }
+			payload, err := DecodeWaitTimer(data)
+			if err != nil { return nil, fmt.Errorf("decode wait timer %s: %w", timerKey, err) }
+			if err := ValidateWaitTimerIdentity(timerKey, payload); err != nil { return nil, err }
+			if payload.InstanceID != "" && payload.InstanceID != instanceID {
+				if cleanupErr := s.removeForeignWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil { return nil, cleanupErr }
+				continue
 			}
-			continue
+			discovered, activeIndex, repairErr := s.ensureWaitDueLookup(ctx, instanceID, indexKey, timerKey)
+			if repairErr != nil { return nil, repairErr }
+			if !activeIndex || discovered.DueAt.After(now) { continue }
+			result = append(result, discovered)
+			if len(result) == limit { break }
 		}
-		// The index can be valid while its reverse lookup was lost by an
-		// interrupted legacy write. Repair only an absent pointer; never
-		// replace a pointer that now names another canonical index.
-		discovered, activeIndex, repairErr := s.ensureWaitDueLookup(ctx, instanceID, indexKey, timerKey)
-		if repairErr != nil {
-			return nil, repairErr
-		}
-		if !activeIndex || discovered.DueAt.After(now) {
-			continue
-		}
-		result = append(result, discovered)
-	}
-	// The index key is ordered by instance and timer identity, not due time.
-	// Scan every candidate before applying the limit so callers receive the
-	// globally earliest due timers rather than an arbitrary key-ordered subset.
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].DueAt.Equal(result[j].DueAt) {
-			return result[i].Key < result[j].Key
-		}
-		return result[i].DueAt.Before(result[j].DueAt)
-	})
-	if len(result) > limit {
-		result = result[:limit]
+		if len(keys) < pageSize { break }
 	}
 	return result, nil
+}
+
+// migrateLegacyWaitDueIndexes moves the former timer-key-ordered index into
+// the time-ordered namespace. It is a one-time per-instance migration: every
+// migrated entry updates its reverse lookup and removes the old key atomically.
+func (s *ExecutionStore) migrateLegacyWaitDueIndexes(ctx context.Context, instanceID shared.ID) error {
+	prefix, err := storage.WaitDuePrefix(string(instanceID))
+	if err != nil { return err }
+	keys, err := s.store.List(ctx, prefix)
+	if err != nil { return fmt.Errorf("list legacy wait due indexes for instance %s: %w", instanceID, err) }
+	for _, indexKey := range keys {
+		owner, timerKey, err := storage.ParseWaitDueKey(indexKey)
+		if err != nil { return err }
+		if owner != string(instanceID) { return fmt.Errorf("legacy wait due index %q has mismatched instance", indexKey) }
+		encodedDue, err := s.store.Get(ctx, indexKey)
+		if errors.Is(err, storage.ErrNotFound) { continue }
+		if err != nil { return fmt.Errorf("read legacy wait due timestamp %s: %w", indexKey, err) }
+		dueAt, err := time.Parse(time.RFC3339Nano, string(encodedDue))
+		if err != nil { return fmt.Errorf("decode legacy wait due timestamp %s: %w", indexKey, err) }
+		data, err := s.store.GetTimer(ctx, timerKey)
+		if errors.Is(err, storage.ErrTimerNotFound) {
+			if cleanupErr := s.removeDanglingWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil { return cleanupErr }
+			continue
+		}
+		if err != nil { return fmt.Errorf("read legacy wait timer %s: %w", timerKey, err) }
+		payload, err := DecodeWaitTimer(data)
+		if err != nil { return fmt.Errorf("decode legacy wait timer %s: %w", timerKey, err) }
+		if err := ValidateWaitTimerIdentity(timerKey, payload); err != nil { return err }
+		if payload.InstanceID != "" && payload.InstanceID != instanceID {
+			if cleanupErr := s.removeForeignWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil { return cleanupErr }
+			continue
+		}
+		if err := s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+			current, err := tx.Get(ctx, indexKey)
+			if errors.Is(err, storage.ErrNotFound) { return nil }
+			if err != nil { return err }
+			if string(current) != string(encodedDue) { return nil }
+			currentTimer, err := tx.GetTimer(ctx, timerKey)
+			if errors.Is(err, storage.ErrTimerNotFound) { return tx.Delete(ctx, indexKey) }
+			if err != nil { return err }
+			currentPayload, err := DecodeWaitTimer(currentTimer)
+			if err != nil { return err }
+			if currentPayload.InstanceID != "" && currentPayload.InstanceID != instanceID { return nil }
+			if err := putWaitDueIndexInTx(ctx, tx, instanceID, timerKey, dueAt); err != nil { return err }
+			return tx.Delete(ctx, indexKey)
+		}); err != nil { return fmt.Errorf("migrate legacy wait due index %s: %w", indexKey, err) }
+	}
+	return nil
 }
 
 // WaitTimerKeys returns the wait timer keys in one execution, optionally
@@ -2053,7 +2056,7 @@ func putWaitDueIndexInTx(ctx context.Context, tx storage.KV, instanceID shared.I
 	previous, err := tx.Get(ctx, lookupKey)
 	if err == nil {
 		if string(previous) != indexKey {
-			_, previousTimerKey, parseErr := storage.ParseWaitDueKey(string(previous))
+			_, _, previousTimerKey, parseErr := storage.ParseWaitDueIndexKey(string(previous))
 			if parseErr != nil {
 				return fmt.Errorf("decode previous wait due index %s: %w", previous, parseErr)
 			}
@@ -2090,7 +2093,7 @@ func deleteWaitDueIndexInTx(ctx context.Context, tx storage.KV, timerKey string)
 	if err != nil {
 		return fmt.Errorf("read wait due lookup %s: %w", lookupKey, err)
 	}
-	_, indexedTimerKey, err := storage.ParseWaitDueKey(string(indexKey))
+	_, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(string(indexKey))
 	if err != nil {
 		return fmt.Errorf("decode wait due lookup %s: %w", lookupKey, err)
 	}

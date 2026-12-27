@@ -94,8 +94,8 @@ func ParseExecutionDeadlineKey(key string) (string, time.Time, string, error) {
 	return parts[1], dueAt, parts[3], nil
 }
 
-// WaitDueKey builds an additive due-time index entry for one wait timer. The
-// timer key is hex encoded so it cannot introduce an extra path segment.
+// WaitDueKey builds the legacy instance-scoped index for one wait timer. New
+// writes use WaitDueTimeKey so discovery can scan entries in due-time order.
 func WaitDueKey(instanceID, timerKey string) (string, error) {
 	if timerKey == "" {
 		return "", fmt.Errorf("%w: wait due index requires a timer key", ErrInvalidKey)

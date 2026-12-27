@@ -872,7 +872,7 @@ func TestDueWaitTimersReturnsEarliestBoundedPage(t *testing.T) {
 	if err := store.Add(ctx, exec); err != nil { t.Fatalf("Add: %v", err) }
 	base := time.Now().UTC().Add(-time.Hour)
 	var expected []string
-	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+	if err := raw.WithTimer(ctx, func(tx storage.TimerTx) error {
 		for i := 0; i < 5; i++ {
 			attempt := shared.ID(fmt.Sprintf("attempt_%02d", i))
 			timerKey, err := WaitTimerKey(exec.ID, shared.ID("cap_ordered"), attempt)
@@ -880,7 +880,7 @@ func TestDueWaitTimersReturnsEarliestBoundedPage(t *testing.T) {
 			dueAt := base.Add(time.Duration(i) * time.Minute)
 			payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: exec.ID, CapabilityID: "cap_ordered", AttemptID: attempt, InstanceID: exec.InstanceID})
 			if err != nil { return err }
-			if err := tx.Put(ctx, timerKey, payload); err != nil { return err }
+			if err := tx.PutTimer(ctx, timerKey, dueAt, payload); err != nil { return err }
 			if err := putWaitDueIndexInTx(ctx, tx, exec.InstanceID, timerKey, dueAt); err != nil { return err }
 			if i < 2 { expected = append(expected, timerKey) }
 		}

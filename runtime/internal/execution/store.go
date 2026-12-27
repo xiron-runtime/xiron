@@ -956,8 +956,7 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceID shared.ID, now time.Time, limit int) ([]storage.Timer, error) {
 	if instanceID == "" { return nil, fmt.Errorf("instance ID is required") }
 	if limit <= 0 { return []storage.Timer{}, nil }
-	lister, ok := s.store.(storage.PrefixLister)
-	if !ok { return nil, fmt.Errorf("storage backend does not support bounded prefix listing") }
+	lister, hasBoundedListing := s.store.(storage.PrefixLister)
 	if err := s.migrateLegacyWaitDueIndexes(ctx, instanceID); err != nil { return nil, err }
 	prefix, err := storage.WaitDueTimePrefix(string(instanceID))
 	if err != nil { return nil, err }
@@ -966,7 +965,23 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 	pageSize := limit
 	if pageSize > 128 { pageSize = 128 }
 	for len(result) < limit {
-		keys, err := lister.ListAfter(ctx, prefix, cursor, pageSize)
+		var keys []string
+		if hasBoundedListing {
+			keys, err = lister.ListAfter(ctx, prefix, cursor, pageSize)
+		} else {
+			// Preserve compatibility with third-party stores that have not yet
+			// adopted PrefixLister. Built-in backends use the bounded query path.
+			var all []string
+			all, err = s.store.List(ctx, prefix)
+			if err == nil {
+				for _, key := range all {
+					if key > cursor {
+						keys = append(keys, key)
+						if len(keys) == pageSize { break }
+					}
+				}
+			}
+		}
 		if err != nil { return nil, fmt.Errorf("list ordered wait timers for instance %s: %w", instanceID, err) }
 		if len(keys) == 0 { break }
 		for _, indexKey := range keys {

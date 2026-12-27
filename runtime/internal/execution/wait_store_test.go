@@ -818,24 +818,32 @@ func TestWaitTimerFencingOperations(t *testing.T) {
 
 func TestDueWaitTimersRejectsPayloadKeyIdentityMismatch(t *testing.T) {
 	ctx := context.Background()
-	for name, payload := range map[string]WaitTimerPayload{
-		"execution": {ExecutionID: "exec_other", CapabilityID: "cap_a", AttemptID: "attempt_a"},
-		"capability": {ExecutionID: "exec_a", CapabilityID: "cap_other", AttemptID: "attempt_a"},
-		"attempt": {ExecutionID: "exec_a", CapabilityID: "cap_a", AttemptID: "attempt_other"},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, mismatch := range []string{"execution", "capability", "attempt"} {
+		t.Run(mismatch, func(t *testing.T) {
 			raw := storage.NewMemoryStore()
 			store := NewExecutionStore(raw)
 			exec := newWaitExecution(t, shared.ID("cap_a"))
 			if err := store.Add(ctx, exec); err != nil {
 				t.Fatalf("Add: %v", err)
 			}
+			attempt := shared.ID("attempt_a")
+			payload := WaitTimerPayload{
+				ExecutionID: exec.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt,
+			}
+			switch mismatch {
+			case "execution":
+				payload.ExecutionID = "exec_other"
+			case "capability":
+				payload.CapabilityID = "cap_other"
+			case "attempt":
+				payload.AttemptID = "attempt_other"
+			}
 			dueAt := time.Now().UTC().Add(-time.Minute)
 			encoded, err := EncodeWaitTimer(payload)
 			if err != nil {
 				t.Fatalf("EncodeWaitTimer: %v", err)
 			}
-			key, err := WaitTimerKey(exec.ID, shared.ID("cap_a"), shared.ID("attempt_a"))
+			key, err := WaitTimerKey(exec.ID, shared.ID("cap_a"), attempt)
 			if err != nil {
 				t.Fatalf("WaitTimerKey: %v", err)
 			}

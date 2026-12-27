@@ -245,3 +245,26 @@ func TestInventoryWithReferencesSeparatesVerifiedCandidatesFromUnsafeEntries(t *
 		t.Fatalf("inventory must remain read-only for unsafe objects: %v", err)
 	}
 }
+
+
+func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "reference.json")
+	target := filepath.Join(t.TempDir(), "outside.json")
+	data := []byte(`{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('f', 64) + `","created_at":"2026-01-01T00:00:00Z"}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := readObjectReference(path); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("read replaced reference error = %v, want ErrManifestInvalid", err)
+	}
+}

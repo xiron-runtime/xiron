@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -244,7 +245,19 @@ func readObjectReference(path string) (ObjectReference, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return ref, fmt.Errorf("%w: reference is not a regular file", ErrManifestInvalid)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return ref, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return ref, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return ref, fmt.Errorf("%w: reference changed while opening", ErrManifestInvalid)
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return ref, err
 	}

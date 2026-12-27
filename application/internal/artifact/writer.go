@@ -97,9 +97,11 @@ func writeArchive(tmp *os.File, entries []ArchiveFile) error {
 // executable bit. The size and mode are taken from the opened file so the tar
 // header describes exactly the bytes that follow.
 func writeArchiveFile(tw *tar.Writer, file ArchiveFile) error {
-	if info, err := os.Lstat(file.Path); err != nil {
+	sourceInfo, err := os.Lstat(file.Path)
+	if err != nil {
 		return fmt.Errorf("archive entry %q source %q: %w", file.Name, file.Path, err)
-	} else if !info.Mode().IsRegular() {
+	}
+	if !sourceInfo.Mode().IsRegular() {
 		return fmt.Errorf("%w: archive entry %q source %q is not a regular file", ErrManifestInvalid, file.Name, file.Path)
 	}
 
@@ -113,8 +115,8 @@ func writeArchiveFile(tw *tar.Writer, file ArchiveFile) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: archive entry %q source %q is not a regular file", ErrManifestInvalid, file.Name, file.Path)
+	if !info.Mode().IsRegular() || !os.SameFile(sourceInfo, info) {
+		return fmt.Errorf("%w: archive entry %q source %q changed while opening", ErrManifestInvalid, file.Name, file.Path)
 	}
 
 	mode := int64(0o644)
@@ -131,8 +133,19 @@ func writeArchiveFile(tw *tar.Writer, file ArchiveFile) error {
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
-	if _, err := io.Copy(tw, src); err != nil {
+	written, err := io.CopyN(tw, src, info.Size())
+	if err != nil {
 		return err
+	}
+	if written != info.Size() {
+		return fmt.Errorf("%w: archive entry %q changed while reading", ErrManifestInvalid, file.Name)
+	}
+	var extra [1]byte
+	if n, readErr := src.Read(extra[:]); n != 0 || (readErr != nil && readErr != io.EOF) {
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		return fmt.Errorf("%w: archive entry %q grew while reading", ErrManifestInvalid, file.Name)
 	}
 	return nil
 }

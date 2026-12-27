@@ -1151,12 +1151,15 @@ type replacingBeforeClaimWaitStore struct {
 	timerKey    string
 	replacement []byte
 	dueAt       time.Time
+	replacementDueAt time.Time
 	claimed     bool
 }
 
 func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
 	if key == s.timerKey {
-		if err := s.raw.PutTimer(ctx, key, s.dueAt, s.replacement); err != nil {
+		dueAt := s.replacementDueAt
+		if dueAt.IsZero() { dueAt = s.dueAt }
+		if err := s.raw.PutTimer(ctx, key, dueAt, s.replacement); err != nil {
 			return false, err
 		}
 	}
@@ -1205,6 +1208,38 @@ func TestPollDueTimersDoesNotClaimReplacementTimerGeneration(t *testing.T) {
 	}
 	if !bytes.Equal(current, replacement) {
 		t.Fatalf("timer payload = %q, want replacement %q (original %q)", current, replacement, original)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
+	}
+}
+
+
+func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) {
+	h := newWaitHarness(t)
+	base := h.waitStore
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil { t.Fatal(err) }
+	original, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil { t.Fatal(err) }
+	rescheduled := due.Add(time.Hour)
+	wrapper := &replacingBeforeClaimWaitStore{
+		WaitStore: base, raw: h.raw, timerKey: key, replacement: original,
+		dueAt: due, replacementDueAt: rescheduled,
+	}
+	sched.waitStore = wrapper
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil) after deadline replacement", count, err)
+	}
+	if wrapper.claimed { t.Fatal("poller claimed a rescheduled timer using the stale due time") }
+	current, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
+	if err != nil { t.Fatal(err) }
+	for _, timer := range current {
+		if timer.Key == key { t.Fatalf("rescheduled timer remained due: %+v", timer) }
 	}
 	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
 		t.Fatalf("capability status = %s, want waiting", state.Status)

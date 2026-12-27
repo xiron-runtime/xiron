@@ -338,6 +338,7 @@ func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *t
 	if err := store.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("EnqueueDispatchIntent: %v", err)
 	}
+	makeRunning(t, exec, shared.ID("cap_a"))
 	if !exec.MarkCompleted() {
 		t.Fatal("MarkCompleted returned false")
 	}

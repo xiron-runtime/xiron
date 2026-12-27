@@ -1479,6 +1479,69 @@ func TestWaitTimerOperationsRejectPreemptedRuntimeOwner(t *testing.T) {
 	}
 }
 
+func TestReleaseWaitTimerClaimPreservesDueIndexesAndAllowsReclaim(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_release_claim")
+	timerKey, err := WaitTimerKey("exec_release_claim", "cap_release", "attempt_release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: "exec_release_claim",
+		CapabilityID: "cap_release",
+		AttemptID: "attempt_release",
+		InstanceID: instanceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		return putWaitDueIndexInTx(ctx, tx, instanceID, timerKey, dueAt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimWaitTimer(ctx, timerKey, "worker-a", time.Hour)
+	if err != nil || !claimed {
+		t.Fatalf("initial claim = %v, %v; want true,nil", claimed, err)
+	}
+
+	released, err := store.ReleaseWaitTimerClaimBeforeFenced(ctx, timerKey, "worker-a", time.Now().UTC(), "", 0)
+	if err != nil || !released {
+		t.Fatalf("release live claim = %v, %v; want true,nil", released, err)
+	}
+	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := raw.Get(ctx, indexKey); err != nil || string(value) != dueAt.Format(time.RFC3339Nano) {
+		t.Fatalf("due index after release = %q, %v; want preserved timestamp", value, err)
+	}
+	if value, err := raw.Get(ctx, lookupKey); err != nil || string(value) != indexKey {
+		t.Fatalf("reverse lookup after release = %q, %v; want %q", value, err, indexKey)
+	}
+	due, err := store.DueWaitTimersForInstance(ctx, instanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("discover released timer: %v", err)
+	}
+	if len(due) != 1 || due[0].Key != timerKey || due[0].Owner != "" || !due[0].LeaseExpiresAt.IsZero() {
+		t.Fatalf("discovered timer after release = %+v; want one unclaimed timer", due)
+	}
+	claimed, err = store.ClaimWaitTimer(ctx, timerKey, "worker-b", time.Hour)
+	if err != nil || !claimed {
+		t.Fatalf("replacement claim = %v, %v; want true,nil", claimed, err)
+	}
+}
+
 func TestDueWaitTimersRepairsMissingReverseLookup(t *testing.T) {
 	ctx := context.Background()
 	raw := storage.NewMemoryStore()

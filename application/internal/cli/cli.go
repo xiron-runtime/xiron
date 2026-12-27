@@ -17,6 +17,7 @@ import (
 	"github.com/xiron-runtime/xiron/application/internal/cli/daemon"
 	"github.com/xiron-runtime/xiron/application/internal/cli/executor"
 	"github.com/xiron-runtime/xiron/application/internal/cli/initcmd"
+	modulecmd "github.com/xiron-runtime/xiron/application/internal/cli/module"
 	installcmd "github.com/xiron-runtime/xiron/application/internal/cli/installcmd"
 	"github.com/xiron-runtime/xiron/application/internal/cli/instance"
 	"github.com/xiron-runtime/xiron/application/internal/cli/newcmd"
@@ -106,6 +107,7 @@ func init() {
 		newcmd.New(),
 		versioncmd.New(),
 		installcmd.New(),
+		modulecmd.New(),
 		providercmd.New(),
 		builtins.New(),
 	)

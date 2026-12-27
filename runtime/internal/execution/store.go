@@ -715,11 +715,9 @@ func (s *ExecutionStore) DueWaitTimers(ctx context.Context, now time.Time, limit
 }
 
 func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
-	expectedIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
-	if err != nil {
-		return err
-	}
-	if indexKey != expectedIndex {
+	owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
+	if err != nil { return err }
+	if owner != string(instanceID) || indexedTimerKey != timerKey {
 		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
 	}
 	lookupKey, err := storage.WaitDueLookupKey(timerKey)
@@ -727,7 +725,7 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 		return err
 	}
 	return s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
-		owner, indexedKey, err := storage.ParseWaitDueKey(indexKey)
+		owner, _, indexedKey, err := storage.ParseWaitDueIndexKey(indexKey)
 		if err != nil {
 			return err
 		}
@@ -777,7 +775,7 @@ func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instance
 		return err
 	}
 	return s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
-		owner, indexedTimerKey, err := storage.ParseWaitDueKey(indexKey)
+		owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
 		if err != nil {
 			return err
 		}
@@ -851,7 +849,7 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 	var discovered storage.Timer
 	active := false
 	err = s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
-		owner, indexedTimerKey, err := storage.ParseWaitDueKey(indexKey)
+		owner, _, indexedTimerKey, err := storage.ParseWaitDueIndexKey(indexKey)
 		if err != nil {
 			return err
 		}
@@ -900,12 +898,11 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 				discovered = storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: append([]byte(nil), data...)}
 				return nil
 			}
-			pointedOwner, pointedTimer, parseErr := storage.ParseWaitDueKey(string(currentLookup))
+			pointedOwner, _, pointedTimer, parseErr := storage.ParseWaitDueIndexKey(string(currentLookup))
 			if parseErr != nil {
 				return fmt.Errorf("decode existing wait due lookup %s: %w", lookupKey, parseErr)
 			}
-			canonicalPointer, keyErr := storage.WaitDueKey(pointedOwner, pointedTimer)
-			if keyErr != nil || canonicalPointer != string(currentLookup) {
+			if pointedOwner == "" || pointedTimer != timerKey {
 				return fmt.Errorf("wait due lookup %s is not canonical", lookupKey)
 			}
 			if pointedTimer != timerKey {
@@ -916,12 +913,11 @@ func (s *ExecutionStore) ensureWaitDueLookup(ctx context.Context, instanceID sha
 			// instance (when present), and contains a valid due timestamp.
 			targetValue, targetErr := tx.Get(ctx, string(currentLookup))
 			if targetErr == nil {
-				targetOwner, targetTimer, parseErr := storage.ParseWaitDueKey(string(currentLookup))
+				targetOwner, _, targetTimer, parseErr := storage.ParseWaitDueIndexKey(string(currentLookup))
 				if parseErr != nil || targetTimer != timerKey {
 					return fmt.Errorf("wait due lookup %s has an invalid target identity", lookupKey)
 				}
-				targetCanonical, keyErr := storage.WaitDueKey(targetOwner, targetTimer)
-				if keyErr != nil || targetCanonical != string(currentLookup) {
+				if targetOwner == "" || targetTimer != timerKey {
 					return fmt.Errorf("wait due lookup %s has a non-canonical target", lookupKey)
 				}
 				if payload.InstanceID != "" && targetOwner != string(payload.InstanceID) {

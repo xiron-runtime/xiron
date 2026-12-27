@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	LocalManifestFile = "module.json"
-	LocalArchiveFile  = "module.tar.gz"
+	LocalManifestFile = "xiron.module.json"
+	LocalArchiveSuffix = ".xiron-module.tar.gz"
 	maxLocalManifest  = 4 << 20
 	maxLocalArchive   = 2 << 30
 )
+
+func localArchiveFile(moduleName string) string { return moduleName + LocalArchiveSuffix }
 
 type LocalRegistry struct {
 	name string
@@ -174,7 +176,7 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if manifest.Dependencies == nil {
 			manifest.Dependencies = map[string]string{}
 		}
-		archivePath := filepath.Join(dir, LocalArchiveFile)
+		archivePath := filepath.Join(dir, localArchiveFile(name))
 		archiveDigest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
 		if err != nil {
 			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err)

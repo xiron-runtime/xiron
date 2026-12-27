@@ -50,7 +50,7 @@ func newInstallCommand() *cobra.Command {
 				if !found || strings.TrimSpace(name) == "" || strings.TrimSpace(root) == "" {
 					return fmt.Errorf("invalid --registry %q: expected name=path", value)
 				}
-				registry, err := modulelock.NewLocalRegistry(name, root)
+				registry, err := modulelock.NewLocalRegistry(name, config.Expand(strings.TrimSpace(root), cfg.ProjectDir))
 				if err != nil {
 					return fmt.Errorf("configure Module registry %q: %w", name, err)
 				}

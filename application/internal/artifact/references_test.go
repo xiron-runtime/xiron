@@ -2,10 +2,13 @@ package artifact
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 	"testing"
 )
 
@@ -277,5 +280,41 @@ func TestReadObjectReferenceRejectsOversizedMetadata(t *testing.T) {
 	}
 	if _, err := readObjectReference(path); !errors.Is(err, ErrManifestInvalid) {
 		t.Fatalf("oversized reference error = %v, want ErrManifestInvalid", err)
+	}
+}
+
+func TestReferenceCatalogListReadsLargeCatalogInPages(t *testing.T) {
+	root := t.TempDir()
+	catalog, err := NewReferenceCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 600
+	for i := 0; i < count; i++ {
+		owner := fmt.Sprintf("module/%04d", i)
+		ref, key, err := catalog.normalize(ReferenceGlobalInstall, owner, "sha256:"+stringsOf('a', 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref.CreatedAt = time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC)
+		data, err := json.Marshal(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, key+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refs, err := catalog.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != count {
+		t.Fatalf("catalog entries = %d, want %d", len(refs), count)
+	}
+	for i := 1; i < len(refs); i++ {
+		if refs[i-1].Owner > refs[i].Owner {
+			t.Fatalf("catalog order is not deterministic at %d: %q before %q", i, refs[i-1].Owner, refs[i].Owner)
+		}
 	}
 }

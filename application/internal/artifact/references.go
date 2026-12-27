@@ -202,30 +202,58 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 		return nil, err
 	}
 	defer unlock()
-	entries, err := os.ReadDir(c.root)
+	rootInfo, err := os.Lstat(c.root)
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]ObjectReference, 0, len(entries))
-	for _, e := range entries {
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
+	}
+	dir, err := os.Open(c.root)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	openedInfo, err := dir.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !openedInfo.IsDir() || !os.SameFile(rootInfo, openedInfo) {
+		return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid)
+	}
+	const referencePageSize = 256
+	refs := make([]ObjectReference, 0)
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
+		entries, readErr := dir.ReadDir(referencePageSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, readErr
 		}
-		ref, err := readObjectReference(filepath.Join(c.root, e.Name()))
-		if err != nil {
-			return nil, err
+		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			ref, err := readObjectReference(filepath.Join(c.root, e.Name()))
+			if err != nil {
+				return nil, err
+			}
+			_, key, err := c.normalize(ref.Kind, ref.Owner, ref.Digest)
+			if err != nil {
+				return nil, err
+			}
+			if e.Name() != key+".json" {
+				return nil, ErrReferenceConflict
+			}
+			refs = append(refs, ref)
 		}
-		_, key, err := c.normalize(ref.Kind, ref.Owner, ref.Digest)
-		if err != nil {
-			return nil, err
+		if errors.Is(readErr, io.EOF) || len(entries) == 0 {
+			break
 		}
-		if e.Name() != key+".json" {
-			return nil, ErrReferenceConflict
-		}
-		refs = append(refs, ref)
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].Digest != refs[j].Digest {

@@ -318,7 +318,7 @@ func (s *ExecutionStore) SaveTransition(ctx context.Context, execution *Executio
 			return err
 		}
 		if execution.IsTerminal() {
-			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID); err != nil {
+			if err := clearDispatchReadyIndexInTx(ctx, tx, execution.ID, execution.InstanceID); err != nil {
 				return err
 			}
 			return clearWaitTimersForExecutionInTx(ctx, tx, execution.ID)
@@ -383,7 +383,10 @@ func (s *ExecutionStore) AdoptFenced(ctx context.Context, execution *Execution, 
 		} else if !errors.Is(err, storage.ErrNotFound) {
 			return fmt.Errorf("read execution %s for deadline index: %w", execution.ID, err)
 		}
-		return reconcileAdoptedDeadlineIndexInTx(ctx, tx, oldData, execution)
+		if err := reconcileAdoptedDeadlineIndexInTx(ctx, tx, oldData, execution); err != nil {
+			return err
+		}
+		return reconcileAdoptedDispatchReadyIndexInTx(ctx, tx, execution)
 	})
 	if err != nil {
 		return fmt.Errorf("adopt execution %s: %w", execution.ID, err)
@@ -392,6 +395,63 @@ func (s *ExecutionStore) AdoptFenced(ctx context.Context, execution *Execution, 
 		return fmt.Errorf("adopt execution %s: %w", execution.ID, err)
 	}
 	return nil
+}
+
+
+// reconcileAdoptedDispatchReadyIndexInTx backfills the instance-scoped ready
+// index from legacy execution-scoped intents during recovery. It is idempotent;
+// the old global index remains available for rollback and is no longer used by
+// the instance claimant.
+func reconcileAdoptedDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, execution *Execution) error {
+	if execution == nil {
+		return fmt.Errorf("execution is required")
+	}
+	if execution.InstanceID == "" || execution.IsTerminal() {
+		return nil
+	}
+	intentPrefix, err := storage.Prefix(dispatchIntentNamespace, string(execution.ID))
+	if err != nil {
+		return err
+	}
+	const pageSize = 128
+	cursor := ""
+	for {
+		keys, err := func() ([]string, error) {
+			if lister, ok := tx.(storage.TxPrefixLister); ok {
+				return lister.ListAfter(ctx, intentPrefix, cursor, pageSize)
+			}
+			all, err := tx.List(ctx, intentPrefix)
+			if err != nil {
+				return nil, err
+			}
+			page := make([]string, 0, pageSize)
+			for _, key := range all {
+				if key > cursor {
+					page = append(page, key)
+					if len(page) == pageSize { break }
+				}
+			}
+			return page, nil
+		}()
+		if err != nil {
+			return fmt.Errorf("list dispatch intents for adoption of %s: %w", execution.ID, err)
+		}
+		if len(keys) == 0 { return nil }
+		for _, intentKey := range keys {
+			cursor = intentKey
+			data, err := tx.Get(ctx, intentKey)
+			if errors.Is(err, storage.ErrNotFound) { continue }
+			if err != nil { return fmt.Errorf("read dispatch intent %s during adoption: %w", intentKey, err) }
+			var intent DispatchIntent
+			if err := json.Unmarshal(data, &intent); err != nil { return fmt.Errorf("decode dispatch intent %s during adoption: %w", intentKey, err) }
+			if intent.ExecutionID != execution.ID { return fmt.Errorf("dispatch intent %s belongs to execution %s, expected %s", intentKey, intent.ExecutionID, execution.ID) }
+			if !intent.ReadyToRun { continue }
+			readyKey, err := dispatchReadyInstanceKey(execution.InstanceID, intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+			if err != nil { return err }
+			if err := tx.Put(ctx, readyKey, []byte(intentKey)); err != nil { return fmt.Errorf("backfill instance ready index %s: %w", readyKey, err) }
+		}
+		if len(keys) < pageSize { return nil }
+	}
 }
 
 // ClearDispatchIntents removes every dispatch intent belonging to execution,
@@ -501,7 +561,21 @@ func clearDispatchIntentsInTx(ctx context.Context, tx storage.KV, executionID sh
 	if err := deletePrefixInTx(ctx, tx, intentPrefix, fmt.Sprintf("dispatch intents for execution %s", executionID)); err != nil {
 		return err
 	}
-	return clearDispatchReadyIndexInTx(ctx, tx, executionID)
+	var instanceID shared.ID
+	executionKey, err := storage.Key("executions", string(executionID))
+	if err != nil {
+		return err
+	}
+	if data, getErr := tx.Get(ctx, executionKey); getErr == nil {
+		execution, decodeErr := UnmarshalExecution(data)
+		if decodeErr != nil {
+			return fmt.Errorf("decode execution %s while clearing dispatch indexes: %w", executionID, decodeErr)
+		}
+		instanceID = execution.InstanceID
+	} else if !errors.Is(getErr, storage.ErrNotFound) {
+		return fmt.Errorf("read execution %s while clearing dispatch indexes: %w", executionID, getErr)
+	}
+	return clearDispatchReadyIndexInTx(ctx, tx, executionID, instanceID)
 }
 
 // deleteDispatchIntentsForExecutionInTx removes an execution's intent records
@@ -514,12 +588,22 @@ func deleteDispatchIntentsForExecutionInTx(ctx context.Context, tx storage.KV, e
 	return deletePrefixInTx(ctx, tx, prefix, fmt.Sprintf("dispatch intents for deleted execution %s", executionID))
 }
 
-func clearDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
+func clearDispatchReadyIndexInTx(ctx context.Context, tx storage.KV, executionID, instanceID shared.ID) error {
 	readyPrefix, err := storage.Prefix(dispatchReadyNamespace, string(executionID))
 	if err != nil {
 		return fmt.Errorf("prefix ready dispatch intents for execution %s: %w", executionID, err)
 	}
-	return deletePrefixInTx(ctx, tx, readyPrefix, fmt.Sprintf("ready dispatch intents for execution %s", executionID))
+	if err := deletePrefixInTx(ctx, tx, readyPrefix, fmt.Sprintf("ready dispatch intents for execution %s", executionID)); err != nil {
+		return err
+	}
+	if instanceID == "" {
+		return nil
+	}
+	instancePrefix, err := storage.Prefix(dispatchReadyInstanceNamespace, string(instanceID), string(executionID))
+	if err != nil {
+		return fmt.Errorf("prefix instance ready dispatch intents for execution %s: %w", executionID, err)
+	}
+	return deletePrefixInTx(ctx, tx, instancePrefix, fmt.Sprintf("instance ready dispatch intents for execution %s", executionID))
 }
 
 // Delete removes the durable record before the in-memory record. A failed
@@ -553,13 +637,23 @@ func (s *ExecutionStore) Delete(ctx context.Context, executionID shared.ID) erro
 		}
 		// Delete is still issued for a missing durable record: callers rely on
 		// backend failures surfacing even when only a live execution exists.
+		var instanceID shared.ID
+		if len(data) != 0 {
+			execution, decodeErr := UnmarshalExecution(data)
+			if decodeErr != nil {
+				return fmt.Errorf("decode execution %s before deleting dispatch indexes: %w", executionID, decodeErr)
+			}
+			instanceID = execution.InstanceID
+		} else if live != nil {
+			instanceID = live.InstanceID
+		}
 		if err := tx.Delete(ctx, key); err != nil {
 			return err
 		}
 		if err := removeExecutionDeadlineIndexInTx(ctx, tx, data, liveKey); err != nil {
 			return err
 		}
-		if err := clearDispatchReadyIndexInTx(ctx, tx, executionID); err != nil {
+		if err := clearDispatchReadyIndexInTx(ctx, tx, executionID, instanceID); err != nil {
 			return err
 		}
 		if err := deleteDispatchIntentsForExecutionInTx(ctx, tx, executionID); err != nil {
@@ -1596,8 +1690,9 @@ type DispatchIntent struct {
 }
 
 const (
-	dispatchIntentNamespace = "dispatch_intents"
-	dispatchReadyNamespace  = "dispatch_ready"
+	dispatchIntentNamespace       = "dispatch_intents"
+	dispatchReadyNamespace        = "dispatch_ready"
+	dispatchReadyInstanceNamespace = "dispatch_ready_instances"
 )
 
 func dispatchIntentKey(executionID, capabilityID, attemptID shared.ID) (string, error) {
@@ -1618,6 +1713,20 @@ func dispatchReadyPrefix() (string, error) {
 	return storage.Prefix(dispatchReadyNamespace)
 }
 
+func dispatchReadyInstancePrefix(instanceID shared.ID) (string, error) {
+	if instanceID == "" {
+		return "", fmt.Errorf("instance ID is required")
+	}
+	return storage.Prefix(dispatchReadyInstanceNamespace, string(instanceID))
+}
+
+func dispatchReadyInstanceKey(instanceID, executionID, capabilityID, attemptID shared.ID) (string, error) {
+	if instanceID == "" {
+		return "", fmt.Errorf("instance ID is required")
+	}
+	return storage.Key(dispatchReadyInstanceNamespace, string(instanceID), string(executionID), string(capabilityID), string(attemptID))
+}
+
 func intentKeyFromDispatchReadyKey(readyKey string) string {
 	return dispatchIntentNamespace + strings.TrimPrefix(readyKey, dispatchReadyNamespace)
 }
@@ -1631,9 +1740,43 @@ func writeDispatchReadyIndex(ctx context.Context, tx storage.KV, intent *Dispatc
 		return fmt.Errorf("ready index key for dispatch intent %s: %w", intentKey, err)
 	}
 	if !intent.ReadyToRun {
-		return tx.Delete(ctx, readyKey)
+		if err := tx.Delete(ctx, readyKey); err != nil {
+			return err
+		}
 	}
-	return tx.Put(ctx, readyKey, []byte(intentKey))
+	if !intent.ReadyToRun {
+		return nil
+	}
+	// The execution snapshot is the authority for instance ownership. SaveTransition
+	// writes it before intents in the same transaction; Enqueue reads the existing
+	// durable snapshot. Keep the legacy index during rollout, while the scoped
+	// index lets each instance discover only its own ready work.
+	executionKey, err := storage.Key("executions", string(intent.ExecutionID))
+	if err != nil {
+		return err
+	}
+	executionData, err := tx.Get(ctx, executionKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return tx.Put(ctx, readyKey, []byte(intentKey))
+	}
+	if err != nil {
+		return fmt.Errorf("read execution %s for dispatch index: %w", intent.ExecutionID, err)
+	}
+	execution, err := UnmarshalExecution(executionData)
+	if err != nil {
+		return fmt.Errorf("decode execution %s for dispatch index: %w", intent.ExecutionID, err)
+	}
+	if execution.IsTerminal() || execution.InstanceID == "" {
+		return tx.Put(ctx, readyKey, []byte(intentKey))
+	}
+	instanceKey, err := dispatchReadyInstanceKey(execution.InstanceID, intent.ExecutionID, intent.CapabilityID, intent.AttemptID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Put(ctx, readyKey, []byte(intentKey)); err != nil {
+		return err
+	}
+	return tx.Put(ctx, instanceKey, []byte(intentKey))
 }
 
 // NewDispatchIntent builds the ready dispatch intent for one capability attempt.
@@ -2036,9 +2179,9 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 	if limit <= 0 {
 		return nil, fmt.Errorf("dispatch intent claim limit must be positive")
 	}
-	readyPrefix, err := dispatchReadyPrefix()
+	readyPrefix, err := dispatchReadyInstancePrefix(instanceID)
 	if err != nil {
-		return nil, fmt.Errorf("prefix ready dispatch intents: %w", err)
+		return nil, fmt.Errorf("prefix instance ready dispatch intents: %w", err)
 	}
 	const maxPageSize = 128
 	claimed := make([]*DispatchIntent, 0, min(limit, maxPageSize))
@@ -2058,7 +2201,7 @@ func (s *ExecutionStore) ClaimReadyDispatchIntentsFenced(ctx context.Context, in
 		for _, readyKey := range readyKeys {
 			cursor = readyKey
 			examined++
-			intentKey := intentKeyFromDispatchReadyKey(readyKey)
+			intentKey := dispatchIntentNamespace + strings.TrimPrefix(readyKey, readyPrefix)
 			owned, err := s.dispatchIntentBelongsToInstance(ctx, intentKey, readyKey, instanceID)
 			if err != nil {
 				batchErr = fmt.Errorf("claim dispatch intents: inspect %s: %w", intentKey, err)
@@ -2106,7 +2249,10 @@ func (s *ExecutionStore) dispatchIntentBelongsToInstance(ctx context.Context, in
 	err := s.store.WithTx(ctx, func(tx storage.Tx) error {
 		data, err := tx.Get(ctx, intentKey)
 		if errors.Is(err, storage.ErrNotFound) {
-			return tx.Delete(ctx, readyKey)
+			if err := tx.Delete(ctx, readyKey); err != nil {
+				return err
+			}
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read dispatch intent %s: %w", intentKey, err)

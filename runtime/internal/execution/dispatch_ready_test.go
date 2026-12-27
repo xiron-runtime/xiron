@@ -485,7 +485,7 @@ func TestClaimReadyDispatchIntentsBoundsExamination(t *testing.T) {
 			base := open(t)
 			setup := NewExecutionStore(base)
 			// The instance-scoped index contains only inst_own records. Two
-				// earlier owned entries are held by live claims; the third is
+			// earlier owned entries are held by live claims; the third is
 				// claimable but must remain beyond this pass's examination cap.
 			liveA := dispatchIntentForInstanceID(t, setup, "exec_a", "inst_own")
 			liveB := dispatchIntentForInstanceID(t, setup, "exec_b", "inst_own")

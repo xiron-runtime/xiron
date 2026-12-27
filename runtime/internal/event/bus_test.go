@@ -126,6 +126,10 @@ func TestBusCloseUnblocksPublishToFullSubscription(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("blocked publisher was not released by Close")
 	}
+	// Closing a buffered channel preserves queued events. Drain the event
+	// published before shutdown, then verify the channel reaches its closed state.
+	for range sub.Events() {
+	}
 	if _, ok := <-sub.Events(); ok {
 		t.Fatal("subscriber channel remained open after Close")
 	}

@@ -1333,7 +1333,7 @@ func TestSaveWaitTransitionRejectsExpiredTimerLeaseAtomically(t *testing.T) {
 	if err := raw.PutTimer(ctx, key, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	indexKey, err := storage.WaitDueKey(string(exec.InstanceID), key)
+	indexKey, err := storage.WaitDueTimeKey(string(exec.InstanceID), dueAt, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1579,7 +1579,7 @@ func TestReleaseWaitTimerClaimPreservesDueIndexesAndAllowsReclaim(t *testing.T) 
 	if err != nil || !released {
 		t.Fatalf("release live claim = %v, %v; want true,nil", released, err)
 	}
-	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1625,7 +1625,7 @@ func TestDueWaitTimersRepairsMissingReverseLookup(t *testing.T) {
 	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1668,11 +1668,11 @@ func TestDueWaitTimersMissingLookupPreservesReassignedPointer(t *testing.T) {
 	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	staleIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	staleIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	currentIndex, err := storage.WaitDueKey("inst_lookup_new", timerKey)
+	currentIndex, err := storage.WaitDueTimeKey("inst_lookup_new", dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1715,11 +1715,11 @@ func TestDueWaitTimersRemovesDuplicateIndexWhenReverseTargetExists(t *testing.T)
 	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	duplicateIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	duplicateIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonicalIndex, err := storage.WaitDueKey("inst_duplicate_current", timerKey)
+	canonicalIndex, err := storage.WaitDueTimeKey("inst_duplicate_current", dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1775,11 +1775,11 @@ func TestDueWaitTimersRepairsDanglingReverseTargetFromLiveIndex(t *testing.T) {
 	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	liveIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	liveIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	missingIndex, err := storage.WaitDueKey("inst_missing_target", timerKey)
+	missingIndex, err := storage.WaitDueTimeKey("inst_missing_target", dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1842,7 +1842,7 @@ func TestDueWaitTimersLimitReturnsEarliestTimersNotFirstKeys(t *testing.T) {
 		if err := raw.PutTimer(ctx, item.key, item.dueAt, payload); err != nil {
 			t.Fatal(err)
 		}
-		indexKey, err := storage.WaitDueKey(string(instanceID), item.key)
+		indexKey, err := storage.WaitDueTimeKey(string(instanceID), item.dueAt, item.key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1878,11 +1878,11 @@ func TestDueWaitTimersPreservesDuplicateWhenReverseTargetIsMalformed(t *testing.
 	if err := raw.PutTimer(ctx, timerKey, dueAt, payload); err != nil {
 		t.Fatal(err)
 	}
-	staleIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	staleIndex, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	targetIndex, err := storage.WaitDueKey("inst_duplicate_target", timerKey)
+	targetIndex, err := storage.WaitDueTimeKey("inst_duplicate_target", dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1956,7 +1956,7 @@ func TestDueWaitTimersReturnsPayloadRevalidatedInsideTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -423,10 +423,6 @@ func (s *ExecutionStore) ClearDispatchIntentsFenced(ctx context.Context, executi
 
 // clearDispatchIntentsInTx removes an execution's intent records and their ready
 // index in one transaction. Recovery calls it before re-deriving intents.
-// deletePrefixInTx removes a namespace in bounded, ordered pages when the
-// backend exposes transactional prefix pagination. The cursor advances past
-// each deleted page, so deleting keys cannot make a later page skip entries.
-// Third-party stores retain the List fallback until they implement TxPrefixLister.
 // listStorePrefixAfter uses the optional ordered cursor capability when
 // available. The fallback preserves compatibility with external stores while
 // built-in backends keep prefix scans bounded at the storage layer.
@@ -453,6 +449,10 @@ func listStorePrefixAfter(ctx context.Context, store storage.Store, prefix, afte
 	return keys, nil
 }
 
+// deletePrefixInTx removes a namespace in bounded, ordered pages when the
+// backend exposes transactional prefix pagination. The cursor advances past
+// each deleted page, so deleting keys cannot make a later page skip entries.
+// Third-party stores retain the List fallback until they implement TxPrefixLister.
 func deletePrefixInTx(ctx context.Context, tx storage.KV, prefix, description string) error {
 	const pageSize = 128
 	cursor := ""

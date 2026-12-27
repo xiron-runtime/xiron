@@ -76,6 +76,7 @@ func TestCommandTreeResolvesDocumentedSurfaces(t *testing.T) {
 		{"instance list", []string{"instance", "list"}, "list [instance-id]", 0},
 		{"instance remove", []string{"instance", "remove", "key"}, "remove [instance-id|assembly-key]", 1},
 		{"instance clear", []string{"instance", "clear"}, "clear", 0},
+		{"module install", []string{"module", "install"}, "install", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

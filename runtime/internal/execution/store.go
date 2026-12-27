@@ -469,8 +469,12 @@ func deletePrefixInTx(ctx context.Context, tx storage.KV, prefix, description st
 
 func clearDispatchIntentsInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
 	intentPrefix, err := storage.Prefix(dispatchIntentNamespace, string(executionID))
-	if err != nil { return fmt.Errorf("prefix dispatch intents for execution %s: %w", executionID, err) }
-	if err := deletePrefixInTx(ctx, tx, intentPrefix, fmt.Sprintf("dispatch intents for execution %s", executionID)); err != nil { return err }
+	if err != nil {
+		return fmt.Errorf("prefix dispatch intents for execution %s: %w", executionID, err)
+	}
+	if err := deletePrefixInTx(ctx, tx, intentPrefix, fmt.Sprintf("dispatch intents for execution %s", executionID)); err != nil {
+		return err
+	}
 	return clearDispatchReadyIndexInTx(ctx, tx, executionID)
 }
 
@@ -478,7 +482,9 @@ func clearDispatchIntentsInTx(ctx context.Context, tx storage.KV, executionID sh
 // in bounded pages. The caller owns the surrounding transaction.
 func deleteDispatchIntentsForExecutionInTx(ctx context.Context, tx storage.KV, executionID shared.ID) error {
 	prefix, err := storage.Prefix(dispatchIntentNamespace, string(executionID))
-	if err != nil { return fmt.Errorf("prefix dispatch intents for deleted execution %s: %w", executionID, err) }
+	if err != nil {
+		return fmt.Errorf("prefix dispatch intents for deleted execution %s: %w", executionID, err)
+	}
 	return deletePrefixInTx(ctx, tx, prefix, fmt.Sprintf("dispatch intents for deleted execution %s", executionID))
 }
 

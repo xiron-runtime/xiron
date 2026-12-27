@@ -1244,9 +1244,13 @@ func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) 
 		t.Fatal("poller claimed a rescheduled timer using the stale due time")
 	}
 	current, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, timer := range current {
-		if timer.Key == key { t.Fatalf("rescheduled timer remained due: %+v", timer) }
+		if timer.Key == key {
+			t.Fatalf("rescheduled timer remained due: %+v", timer)
+		}
 	}
 	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
 		t.Fatalf("capability status = %s, want waiting", state.Status)

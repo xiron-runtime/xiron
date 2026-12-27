@@ -564,12 +564,22 @@ func (t memoryTimerTx) List(ctx context.Context, prefix string) ([]string, error
 }
 
 func (t memoryTimerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
-	if err := ctx.Err(); err != nil { return false, err }
-	if owner == "" { return false, ErrTimerOwnerEmpty }
-	if lease <= 0 { return false, fmt.Errorf("timer lease must be positive") }
-	if dueAt.IsZero() || len(data) == 0 { return false, fmt.Errorf("expected timer due time and payload are required") }
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
+	if lease <= 0 {
+		return false, fmt.Errorf("timer lease must be positive")
+	}
+	if dueAt.IsZero() || len(data) == 0 {
+		return false, fmt.Errorf("expected timer due time and payload are required")
+	}
 	entry, ok := t.store.timers[timerKey]
-	if !ok || !entry.DueAt.Equal(dueAt) || !bytes.Equal(entry.Data, data) { return false, nil }
+	if !ok || !entry.DueAt.Equal(dueAt) || !bytes.Equal(entry.Data, data) {
+		return false, nil
+	}
 	return claimTimerLocked(t.store.timers, timerKey, owner, lease, time.Now())
 }
 

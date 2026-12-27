@@ -614,9 +614,15 @@ func listTimers(ctx context.Context, q querier, prefix string) ([]string, error)
 }
 
 func claimTimerExpected(ctx context.Context, q querier, key, owner string, lease time.Duration, dueAt time.Time, data []byte, now time.Time) (bool, error) {
-	if owner == "" { return false, fmt.Errorf("%w", storage.ErrTimerOwnerEmpty) }
-	if lease <= 0 { return false, fmt.Errorf("timer lease must be positive") }
-	if dueAt.IsZero() || len(data) == 0 { return false, fmt.Errorf("expected timer due time and payload are required") }
+	if owner == "" {
+		return false, fmt.Errorf("%w", storage.ErrTimerOwnerEmpty)
+	}
+	if lease <= 0 {
+		return false, fmt.Errorf("timer lease must be positive")
+	}
+	if dueAt.IsZero() || len(data) == 0 {
+		return false, fmt.Errorf("expected timer due time and payload are required")
+	}
 	leaseExpires := now.Add(lease).UTC()
 	res, err := q.ExecContext(ctx,
 		`UPDATE timer_store
@@ -628,9 +634,13 @@ func claimTimerExpected(ctx context.Context, q querier, key, owner string, lease
 		    AND (owner IS NULL OR owner = '' OR lease_expires_at IS NULL OR lease_expires_at <= ?)`,
 		owner, leaseExpires, key, dueAt.UTC(), data, now.UTC(), now.UTC(),
 	)
-	if err != nil { return false, fmt.Errorf("sqlite claim timer expected %q: %w", key, err) }
+	if err != nil {
+		return false, fmt.Errorf("sqlite claim timer expected %q: %w", key, err)
+	}
 	affected, err := res.RowsAffected()
-	if err != nil { return false, fmt.Errorf("sqlite claim timer expected %q rows affected: %w", key, err) }
+	if err != nil {
+		return false, fmt.Errorf("sqlite claim timer expected %q rows affected: %w", key, err)
+	}
 	return affected == 1, nil
 }
 

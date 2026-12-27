@@ -642,6 +642,9 @@ func (t memoryTimerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, ow
 	if owner == "" {
 		return false, ErrTimerOwnerEmpty
 	}
+	if now.IsZero() {
+		return false, fmt.Errorf("timer lease-check time is required")
+	}
 	entry, ok := t.store.timers[timerKey]
 	if !ok || entry.Owner != owner || !leaseLive(entry, now) {
 		return false, nil

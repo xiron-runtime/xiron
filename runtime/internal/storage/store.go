@@ -131,6 +131,14 @@ type TimerTx interface {
 	DueTimers(ctx context.Context, now time.Time, limit int) ([]Timer, error)
 }
 
+// TimerClaimReleaser is an optional transactional capability implemented by
+// timer backends that can relinquish a still-live claim without deleting the
+// timer. It is intentionally separate from TimerTx so third-party timer
+// implementations are not forced to implement recovery-only behavior.
+type TimerClaimReleaser interface {
+	ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error)
+}
+
 // Timer is a durable timer record. It is returned by DueTimers and used by
 // the timer lease/fencing protocol.
 type Timer struct {

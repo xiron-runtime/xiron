@@ -844,5 +844,52 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		if err != nil {
 			t.Fatalf("timer tx live-lease fencing: %v", err)
 		}
+
+	t.Run("release live timer claim without deleting timer", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		due := time.Now().UTC().Add(-time.Minute)
+		if err := store.PutTimer(ctx, "release-live", due, []byte("preserve-me")); err != nil {
+			t.Fatalf("put timer: %v", err)
+		}
+		if ok, err := store.ClaimTimer(ctx, "release-live", "worker-a", time.Hour); err != nil || !ok {
+			t.Fatalf("claim timer = %v, %v; want true,nil", ok, err)
+		}
+		release := func(owner string, now time.Time) (bool, error) {
+			var released bool
+			err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+				releaser, ok := tx.(storage.TimerClaimReleaser)
+				if !ok {
+					return fmt.Errorf("timer transaction does not implement TimerClaimReleaser")
+				}
+				var err error
+				released, err = releaser.ReleaseTimerClaimBefore(ctx, "release-live", owner, now)
+				return err
+			})
+			return released, err
+		}
+		if ok, err := release("wrong-owner", time.Now().UTC()); err != nil || ok {
+			t.Fatalf("wrong-owner release = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := release("worker-a", time.Now().UTC().Add(2*time.Hour)); err != nil || ok {
+			t.Fatalf("expired release = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := release("", time.Now().UTC()); !errors.Is(err, storage.ErrTimerOwnerEmpty) || ok {
+			t.Fatalf("empty-owner release = %v, %v; want false,ErrTimerOwnerEmpty", ok, err)
+		}
+		if ok, err := release("worker-a", time.Now().UTC()); err != nil || !ok {
+			t.Fatalf("live release = %v, %v; want true,nil", ok, err)
+		}
+		timers, err := store.DueTimers(ctx, time.Now().UTC(), 10)
+		if err != nil {
+			t.Fatalf("due timers after release: %v", err)
+		}
+		if len(timers) != 1 || timers[0].Key != "release-live" || timers[0].Owner != "" || !timers[0].LeaseExpiresAt.IsZero() || string(timers[0].Data) != "preserve-me" {
+			t.Fatalf("timer after release = %#v; want preserved, unclaimed timer", timers)
+		}
+		if ok, err := store.ClaimTimer(ctx, "release-live", "worker-b", time.Hour); err != nil || !ok {
+			t.Fatalf("replacement claim = %v, %v; want true,nil", ok, err)
+		}
+	})
 	})
 }

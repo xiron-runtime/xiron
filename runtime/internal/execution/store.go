@@ -2555,9 +2555,7 @@ func (s *ExecutionStore) ReleaseWaitTimerClaimBeforeFenced(ctx context.Context, 
 				return err
 			}
 		}
-		releaser, ok := tx.(interface {
-			ReleaseTimerClaimBefore(context.Context, string, string, time.Time) (bool, error)
-		})
+		releaser, ok := tx.(storage.TimerClaimReleaser)
 		if !ok {
 			return fmt.Errorf("timer transaction does not support claim release")
 		}

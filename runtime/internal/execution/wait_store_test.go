@@ -816,6 +816,81 @@ func TestWaitTimerFencingOperations(t *testing.T) {
 	}
 }
 
+func TestDueWaitTimersRejectsPayloadKeyIdentityMismatch(t *testing.T) {
+	ctx := context.Background()
+	for name, payload := range map[string]WaitTimerPayload{
+		"execution": {ExecutionID: "exec_other", CapabilityID: "cap_a", AttemptID: "attempt_a"},
+		"capability": {ExecutionID: "exec_a", CapabilityID: "cap_other", AttemptID: "attempt_a"},
+		"attempt": {ExecutionID: "exec_a", CapabilityID: "cap_a", AttemptID: "attempt_other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := storage.NewMemoryStore()
+			store := NewExecutionStore(raw)
+			exec := newWaitExecution(t, shared.ID("cap_a"))
+			if err := store.Add(ctx, exec); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			dueAt := time.Now().UTC().Add(-time.Minute)
+			encoded, err := EncodeWaitTimer(payload)
+			if err != nil {
+				t.Fatalf("EncodeWaitTimer: %v", err)
+			}
+			key, err := WaitTimerKey(exec.ID, shared.ID("cap_a"), shared.ID("attempt_a"))
+			if err != nil {
+				t.Fatalf("WaitTimerKey: %v", err)
+			}
+			if err := raw.PutTimer(ctx, key, dueAt, encoded); err != nil {
+				t.Fatalf("PutTimer: %v", err)
+			}
+			if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+				return putWaitDueIndexInTx(ctx, tx, exec.InstanceID, key, dueAt)
+			}); err != nil {
+				t.Fatalf("put due index: %v", err)
+			}
+			if _, err := store.DueWaitTimersForInstance(ctx, exec.InstanceID, time.Now().UTC(), 10); err == nil {
+				t.Fatal("due timer with mismatched key/payload identity was accepted")
+			}
+		})
+	}
+}
+
+func TestDueWaitTimersIgnoreForeignInstancePayload(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	exec := newWaitExecution(t, shared.ID("cap_a"))
+	if err := store.Add(ctx, exec); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	attempt := shared.NewID("attempt_")
+	key, err := WaitTimerKey(exec.ID, shared.ID("cap_a"), attempt)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	payload, err := EncodeWaitTimer(WaitTimerPayload{
+		ExecutionID: exec.ID, CapabilityID: shared.ID("cap_a"), AttemptID: attempt, InstanceID: "inst_foreign",
+	})
+	if err != nil {
+		t.Fatalf("EncodeWaitTimer: %v", err)
+	}
+	if err := raw.PutTimer(ctx, key, dueAt, payload); err != nil {
+		t.Fatalf("PutTimer: %v", err)
+	}
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		return putWaitDueIndexInTx(ctx, tx, exec.InstanceID, key, dueAt)
+	}); err != nil {
+		t.Fatalf("put due index: %v", err)
+	}
+	got, err := store.DueWaitTimersForInstance(ctx, exec.InstanceID, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueWaitTimersForInstance: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("foreign-instance timer returned: %+v", got)
+	}
+}
+
 func TestWaitKeysAndPayloadEncodeDecode(t *testing.T) {
 	key, err := WaitTimerKey("exec_1", "cap_1", "attempt_1")
 	if err != nil || key != "timers/exec_1/cap_1/attempt_1" {

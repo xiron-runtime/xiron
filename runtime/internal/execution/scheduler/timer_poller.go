@@ -69,6 +69,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	if err != nil {
 		return 0, fmt.Errorf("decode wait timer %s: %w", timer.Key, err)
 	}
+	if err := executionmodel.ValidateWaitTimerIdentity(timer.Key, payload); err != nil {
+		return 0, fmt.Errorf("validate wait timer %s ownership: %w", timer.Key, err)
+	}
 	// The store stamps the instance on every timer it writes through a wait
 	// transition. A stamped timer from another instance must never be claimed,
 	// even if a stale index entry places it in this instance's candidate set;

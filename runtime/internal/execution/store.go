@@ -762,6 +762,18 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 		if err != nil {
 			return nil, fmt.Errorf("read wait timer %s: %w", timerKey, err)
 		}
+		payload, err := DecodeWaitTimer(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode wait timer %s: %w", timerKey, err)
+		}
+		if err := ValidateWaitTimerIdentity(timerKey, payload); err != nil {
+			return nil, err
+		}
+		// Reject stale instance-scoped indexes that point at an explicitly
+		// foreign timer. Unstamped legacy timers remain eligible for recovery.
+		if payload.InstanceID != "" && payload.InstanceID != instanceID {
+			continue
+		}
 		result = append(result, storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: data})
 		if len(result) >= limit {
 			break
@@ -1727,6 +1739,27 @@ func DecodeWaitTimer(data []byte) (*WaitTimerPayload, error) {
 		return nil, fmt.Errorf("wait timer payload requires execution and capability IDs")
 	}
 	return &payload, nil
+}
+
+// ValidateWaitTimerIdentity ensures the durable key and payload identify the
+// same execution, capability, and (when present) attempt. The key is the final
+// ownership boundary: trusting a payload that points elsewhere could wake or
+// mutate an unrelated execution.
+func ValidateWaitTimerIdentity(key string, payload *WaitTimerPayload) error {
+	if payload == nil {
+		return fmt.Errorf("wait timer payload is required")
+	}
+	parts := strings.Split(key, "/")
+	if len(parts) != 4 || parts[0] != "timers" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+		return fmt.Errorf("invalid wait timer key %q", key)
+	}
+	if string(payload.ExecutionID) != parts[1] || string(payload.CapabilityID) != parts[2] {
+		return fmt.Errorf("wait timer key %q does not match payload execution %q and capability %q", key, payload.ExecutionID, payload.CapabilityID)
+	}
+	if payload.AttemptID != "" && string(payload.AttemptID) != parts[3] {
+		return fmt.Errorf("wait timer key %q does not match payload attempt %q", key, payload.AttemptID)
+	}
+	return nil
 }
 
 // stampWaitTimerPayload records instance identity in the timer payload so a

@@ -270,5 +270,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				slog.String("error", err.Error()))
 		}
 	}
+	if len(outstanding) > 0 {
+		// A failed in-band release gets one final bounded retry. The claim
+		// remains discoverable and is never published unless release succeeds.
+		releaseOutstanding(ctx, nil)
+	}
 	return nil
 }

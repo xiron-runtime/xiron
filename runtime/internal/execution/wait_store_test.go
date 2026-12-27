@@ -348,6 +348,7 @@ func TestClaimReadyDispatchIntentsRemovesTerminalReadyIndexButRetainsIntent(t *t
 		t.Fatalf("Save terminal execution: %v", err)
 	}
 	// Recreate a stale ready entry to exercise repair of pre-existing state.
+	intentKey := mustDispatchIntentKey(t, exec.ID, intent.CapabilityID, intent.AttemptID)
 	readyKey, err := dispatchReadyKey(exec.ID, intent.CapabilityID, intent.AttemptID)
 	if err != nil {
 		t.Fatalf("dispatchReadyKey: %v", err)

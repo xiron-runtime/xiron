@@ -48,6 +48,7 @@ type recordingClaimer struct {
 	operations []string
 	claimErr   error
 	releaseErr error
+	releaseFailures int
 	onClaim    func()
 	onRelease  func()
 	log        *operationLog
@@ -104,6 +105,10 @@ func (c *recordingClaimer) ReleaseDispatchIntentFenced(ctx context.Context, exec
 	}
 	if c.releaseErr != nil {
 		return c.releaseErr
+	}
+	if c.releaseFailures > 0 {
+		c.releaseFailures--
+		return errors.New("transient release failure")
 	}
 	for _, intent := range c.ready {
 		if intent.ExecutionID == executionID && intent.CapabilityID == capabilityID && intent.AttemptID == attemptID {
@@ -590,5 +595,37 @@ func TestReconcileForeignIntentDoesNotReleaseForeignClaimButCleansVerifiedOwnedT
 	events, busOps := bus.snapshot()
 	if len(events) != 1 || len(busOps) != 1 {
 		t.Fatalf("foreign invariant should stop publishing after first item: events=%d bus=%v", len(events), busOps)
+	}
+}
+
+func TestReconcileRetriesTransientReleaseFailureWithBoundedCleanup(t *testing.T) {
+	r, claimer, _, bus, intent, _ := testFixture(t, "inst_own")
+	claimer.releaseFailures = 1
+
+	if err := r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, releases, _, _ := claimer.snapshot()
+	if len(releases) != 2 {
+		t.Fatalf("release attempts = %d, want initial attempt plus one cleanup retry", len(releases))
+	}
+	if claimer.ready[0].Owner != "" || claimer.ready[0].LeaseExpiresAt != nil {
+		t.Fatalf("transient release failure stranded intent: %+v", claimer.ready[0])
+	}
+	if claimer.releaseCtx[0].hasDeadline {
+		t.Fatal("normal release unexpectedly used cleanup deadline")
+	}
+	if claimer.releaseCtx[1].cancelled || !claimer.releaseCtx[1].hasDeadline {
+		t.Fatalf("cleanup retry context = %+v, want detached bounded context", claimer.releaseCtx[1])
+	}
+	if remaining := time.Until(claimer.releaseCtx[1].deadline); remaining <= 0 || remaining > 5*time.Second {
+		t.Fatalf("cleanup retry deadline remaining = %s, want (0, 5s]", remaining)
+	}
+	events, busOps := bus.snapshot()
+	if len(events) != 0 || len(busOps) != 0 {
+		t.Fatalf("intent published after failed first release: events=%d bus=%v", len(events), busOps)
+	}
+	if intent.ExecutionID != claimer.ready[0].ExecutionID {
+		t.Fatal("unexpected intent identity in fixture")
 	}
 }

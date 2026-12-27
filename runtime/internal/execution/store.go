@@ -964,7 +964,8 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 	if err != nil { return nil, err }
 	result := make([]storage.Timer, 0, limit)
 	cursor := ""
-	const pageSize = 128
+	pageSize := limit
+	if pageSize > 128 { pageSize = 128 }
 	for len(result) < limit {
 		keys, err := lister.ListAfter(ctx, prefix, cursor, pageSize)
 		if err != nil { return nil, fmt.Errorf("list ordered wait timers for instance %s: %w", instanceID, err) }
@@ -2041,7 +2042,7 @@ func stampWaitTimerPayload(data []byte, instanceID shared.ID) ([]byte, error) {
 // the lookup pointer used by exact deletion. A re-put of the same timer key
 // removes its previous index entry in the same transaction.
 func putWaitDueIndexInTx(ctx context.Context, tx storage.KV, instanceID shared.ID, timerKey string, dueAt time.Time) error {
-	indexKey, err := storage.WaitDueKey(string(instanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(instanceID), dueAt, timerKey)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -860,6 +861,36 @@ func TestDueWaitTimersRejectsPayloadKeyIdentityMismatch(t *testing.T) {
 				t.Fatal("due timer with mismatched key/payload identity was accepted")
 			}
 		})
+	}
+}
+
+func TestDueWaitTimersReturnsEarliestBoundedPage(t *testing.T) {
+	ctx := context.Background()
+	raw := storage.NewMemoryStore()
+	store := NewExecutionStore(raw)
+	exec := newWaitExecution(t, shared.ID("cap_ordered"))
+	if err := store.Add(ctx, exec); err != nil { t.Fatalf("Add: %v", err) }
+	base := time.Now().UTC().Add(-time.Hour)
+	var expected []string
+	if err := raw.WithTx(ctx, func(tx storage.Tx) error {
+		for i := 0; i < 5; i++ {
+			attempt := shared.ID(fmt.Sprintf("attempt_%02d", i))
+			timerKey, err := WaitTimerKey(exec.ID, shared.ID("cap_ordered"), attempt)
+			if err != nil { return err }
+			dueAt := base.Add(time.Duration(i) * time.Minute)
+			payload, err := EncodeWaitTimer(WaitTimerPayload{ExecutionID: exec.ID, CapabilityID: "cap_ordered", AttemptID: attempt, InstanceID: exec.InstanceID})
+			if err != nil { return err }
+			if err := tx.Put(ctx, timerKey, payload); err != nil { return err }
+			if err := putWaitDueIndexInTx(ctx, tx, exec.InstanceID, timerKey, dueAt); err != nil { return err }
+			if i < 2 { expected = append(expected, timerKey) }
+		}
+		return nil
+	}); err != nil { t.Fatalf("seed ordered indexes: %v", err) }
+	got, err := store.DueWaitTimersForInstance(ctx, exec.InstanceID, time.Now().UTC(), 2)
+	if err != nil { t.Fatalf("DueWaitTimersForInstance: %v", err) }
+	if len(got) != 2 { t.Fatalf("returned %d timers, want 2", len(got)) }
+	for i := range expected {
+		if got[i].Key != expected[i] { t.Fatalf("timer[%d] = %q, want earliest %q", i, got[i].Key, expected[i]) }
 	}
 }
 

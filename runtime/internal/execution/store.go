@@ -762,6 +762,80 @@ func (s *ExecutionStore) removeDanglingWaitDueIndex(ctx context.Context, instanc
 // transactionally while leaving live timer claims and leases untouched. The
 // instance-scoped index is hex ordered rather than time ordered, so discovery
 // filters the owned entries by due time and stops after limit matches.
+// removeForeignWaitDueIndex removes an instance-scoped index only when the
+// timer still exists and its payload explicitly assigns it to another instance.
+// The timer and index are re-read in one transaction so concurrent reassignment
+// or timer replacement cannot turn discovery cleanup into a destructive delete.
+func (s *ExecutionStore) removeForeignWaitDueIndex(ctx context.Context, instanceID shared.ID, indexKey, timerKey string) error {
+	expectedIndex, err := storage.WaitDueKey(string(instanceID), timerKey)
+	if err != nil {
+		return err
+	}
+	if indexKey != expectedIndex {
+		return fmt.Errorf("wait due index %q does not match instance %s and timer %q", indexKey, instanceID, timerKey)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(timerKey)
+	if err != nil {
+		return err
+	}
+	return s.store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		owner, indexedTimerKey, err := storage.ParseWaitDueKey(indexKey)
+		if err != nil {
+			return err
+		}
+		if owner != string(instanceID) || indexedTimerKey != timerKey {
+			return fmt.Errorf("wait due index %q has mismatched owner or timer", indexKey)
+		}
+		indexValue, err := tx.Get(ctx, indexKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("recheck foreign wait due index %s: %w", indexKey, err)
+		}
+		data, err := tx.GetTimer(ctx, timerKey)
+		if errors.Is(err, storage.ErrTimerNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("recheck wait timer %s: %w", timerKey, err)
+		}
+		payload, err := DecodeWaitTimer(data)
+		if err != nil {
+			return fmt.Errorf("decode wait timer %s during index repair: %w", timerKey, err)
+		}
+		if err := ValidateWaitTimerIdentity(timerKey, payload); err != nil {
+			return err
+		}
+		if payload.InstanceID == "" || payload.InstanceID == instanceID {
+			return nil
+		}
+		currentValue, err := tx.Get(ctx, indexKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("recheck wait due index %s: %w", indexKey, err)
+		}
+		if string(currentValue) != string(indexValue) {
+			return nil
+		}
+		if err := tx.Delete(ctx, indexKey); err != nil {
+			return fmt.Errorf("remove foreign wait due index %s: %w", indexKey, err)
+		}
+		reverse, err := tx.Get(ctx, lookupKey)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("read wait due lookup %s: %w", lookupKey, err)
+		}
+		if err == nil && string(reverse) == indexKey {
+			if err := tx.Delete(ctx, lookupKey); err != nil {
+				return fmt.Errorf("remove foreign wait due lookup %s: %w", lookupKey, err)
+			}
+		}
+		return nil
+	})
+}
+
 func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceID shared.ID, now time.Time, limit int) ([]storage.Timer, error) {
 	if instanceID == "" {
 		return nil, fmt.Errorf("instance ID is required")
@@ -816,6 +890,9 @@ func (s *ExecutionStore) DueWaitTimersForInstance(ctx context.Context, instanceI
 		// Reject stale instance-scoped indexes that point at an explicitly
 		// foreign timer. Unstamped legacy timers remain eligible for recovery.
 		if payload.InstanceID != "" && payload.InstanceID != instanceID {
+			if cleanupErr := s.removeForeignWaitDueIndex(ctx, instanceID, indexKey, timerKey); cleanupErr != nil {
+				return nil, cleanupErr
+			}
 			continue
 		}
 		result = append(result, storage.Timer{Key: timerKey, DueAt: dueAt.UTC(), Data: data})

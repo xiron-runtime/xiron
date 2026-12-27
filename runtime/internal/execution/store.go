@@ -2414,18 +2414,9 @@ func (s *ExecutionStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, 
 				return err
 			}
 		}
-		current, err := tx.GetTimerRecord(ctx, key)
-		if errors.Is(err, storage.ErrTimerNotFound) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read wait timer %s before claim: %w", key, err)
-		}
-		if !bytes.Equal(current.Data, expectedData) || !current.DueAt.Equal(expectedDueAt) {
-			return nil
-		}
-		claimed, err = tx.ClaimTimer(ctx, key, owner, lease)
+		claimed, err = tx.ClaimTimerExpected(ctx, key, owner, lease, expectedDueAt, expectedData)
 		return err
+		/*current, err := tx.GetTimerRecord(ctx, key)*/
 	})
 	return claimed, err
 }

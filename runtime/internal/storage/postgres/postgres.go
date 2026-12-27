@@ -380,8 +380,8 @@ func (t timerTx) CompareAndSwap(ctx context.Context, key string, old, new []byte
 func (t timerTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
 }
-func (t timerTx) GetTimerRecord(ctx context.Context, timerKey string) (storage.Timer, error) {
-	return getTimerRecord(ctx, t.tx, timerKey, "$1")
+func (t timerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
+	return claimTimerExpected(ctx, t.tx, timerKey, owner, lease, dueAt, data, time.Now())
 }
 func (t timerTx) GetTimer(ctx context.Context, timerKey string) ([]byte, error) {
 	return getTimer(ctx, t.tx, timerKey)
@@ -620,6 +620,26 @@ func listTimers(ctx context.Context, q querier, prefix string) ([]string, error)
 		return nil, fmt.Errorf("postgres list timer: %w", err)
 	}
 	return keys, nil
+}
+
+func claimTimerExpected(ctx context.Context, q querier, key, owner string, lease time.Duration, dueAt time.Time, data []byte, now time.Time) (bool, error) {
+	if owner == "" { return false, fmt.Errorf("%w", storage.ErrTimerOwnerEmpty) }
+	if dueAt.IsZero() || len(data) == 0 { return false, fmt.Errorf("expected timer due time and payload are required") }
+	leaseExpires := now.Add(lease).UTC()
+	res, err := q.ExecContext(ctx,
+		`UPDATE timer_store
+		    SET owner = $1, lease_expires_at = $2, updated_at = NOW()
+		  WHERE key = $3
+		    AND due_at = $4
+		    AND value = $5
+		    AND due_at <= $6
+		    AND (owner IS NULL OR owner = '' OR lease_expires_at IS NULL OR lease_expires_at <= $6)`,
+		owner, leaseExpires, key, dueAt.UTC(), data, now.UTC(),
+	)
+	if err != nil { return false, fmt.Errorf("postgres claim timer expected %q: %w", key, err) }
+	affected, err := res.RowsAffected()
+	if err != nil { return false, fmt.Errorf("postgres claim timer expected %q rows affected: %w", key, err) }
+	return affected == 1, nil
 }
 
 func claimTimer(ctx context.Context, q querier, key string, owner string, lease time.Duration, now time.Time) (bool, error) {

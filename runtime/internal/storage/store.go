@@ -118,7 +118,7 @@ type KV = Tx
 type TimerTx interface {
 	Tx
 	GetTimer(ctx context.Context, timerKey string) ([]byte, error)
-	GetTimerRecord(ctx context.Context, timerKey string) (Timer, error)
+	ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error)
 	PutTimer(ctx context.Context, timerKey string, dueAt time.Time, data []byte) error
 	DeleteTimer(ctx context.Context, timerKey string) error
 	DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error)

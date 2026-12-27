@@ -220,7 +220,6 @@ func TestFileCASRejectsWrongDigestAndSymlinkSource(t *testing.T) {
 	}
 }
 
-
 func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "object")

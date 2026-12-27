@@ -246,7 +246,6 @@ func TestInventoryWithReferencesSeparatesVerifiedCandidatesFromUnsafeEntries(t *
 	}
 }
 
-
 func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "reference.json")

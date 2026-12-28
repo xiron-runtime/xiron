@@ -247,3 +247,23 @@ func TestLocalRegistryArchivePathRejectsSymlinkedAncestors(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalRegistryCandidatesRejectsReplacedRegistryRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "registry")
+	writeLocalModule(t, root, "@acme/app", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "outside")
+	if err := os.Rename(root, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, root); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := registry.Candidates(context.Background(), "@acme/app"); err == nil {
+		t.Fatal("Candidates accepted a registry root replaced by a symlink")
+	}
+}

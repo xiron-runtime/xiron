@@ -154,6 +154,16 @@ type localModuleManifest struct {
 	} `json:"executors"`
 }
 
+func requireCandidateDirectory(path, description, id string) error {
+	if err := requireLocalDirectory(path, description); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
+		}
+		return fmt.Errorf("unsafe local Module %s path for %s: %w", description, id, err)
+	}
+	return nil
+}
+
 func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate, error) {
 	if ctx == nil {
 		return nil, errors.New("local Module registry context is nil")
@@ -167,28 +177,17 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := requireLocalDirectory(r.root, "registry root"); err != nil {
+		return nil, fmt.Errorf("inspect local Module registry root: %w", err)
+	}
 	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
 	scopeDir := filepath.Join(r.root, "@"+scope)
-	scopeInfo, err := os.Lstat(scopeDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
-	}
-	if err != nil {
+	if err := requireCandidateDirectory(scopeDir, "scope", id); err != nil {
 		return nil, err
-	}
-	if scopeInfo.Mode()&os.ModeSymlink != 0 || !scopeInfo.IsDir() {
-		return nil, fmt.Errorf("unsafe local Module scope path for %s", id)
 	}
 	moduleDir := filepath.Join(scopeDir, name)
-	info, err := os.Lstat(moduleDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
-	}
-	if err != nil {
+	if err := requireCandidateDirectory(moduleDir, "Module", id); err != nil {
 		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("unsafe local Module path for %s", id)
 	}
 	entries, err := os.ReadDir(moduleDir)
 	if err != nil {
@@ -205,12 +204,8 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 			continue
 		}
 		dir := filepath.Join(moduleDir, version)
-		dirInfo, err := os.Lstat(dir)
-		if err != nil {
+		if err := requireLocalDirectory(dir, "release"); err != nil {
 			return nil, err
-		}
-		if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-			return nil, fmt.Errorf("unsafe local Module release directory %s", dir)
 		}
 		manifestPath := filepath.Join(dir, LocalManifestFile)
 		manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)

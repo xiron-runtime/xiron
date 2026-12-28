@@ -157,3 +157,36 @@ func TestInstallLockedDetectsCorruptExistingExecutorArtifact(t *testing.T) {
 		t.Fatalf("corrupt existing artifact error = %v", err)
 	}
 }
+
+func TestInstallLockedRejectsSymlinkedArtifactParentOnReuse(t *testing.T) {
+	root := t.TempDir()
+	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
+	options := InstallOptions{
+		ArchivePath: archive,
+		CASRoot: filepath.Join(root, "cas"),
+		InstallRoot: filepath.Join(root, "modules"),
+	}
+	installed, _, err := InstallLocked(context.Background(), lock, "@acme/app", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "core"), []byte("executor bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(installed, "bin", "core")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(installed, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(installed, "bin")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, _, err := InstallLocked(context.Background(), lock, "@acme/app", options); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlinked artifact parent error = %v, want ErrInvalidLock", err)
+	}
+}

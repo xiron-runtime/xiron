@@ -162,12 +162,8 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 				return "", false, fmt.Errorf("%w: extracted Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
 			artifactPath := filepath.Join(stage, filepath.FromSlash(packagedArtifact.Path))
-			artifactInfo, err := os.Lstat(artifactPath)
-			if err != nil {
+			if err := requireRegularFilePath(stage, artifactPath); err != nil {
 				return "", false, fmt.Errorf("inspect packaged Executor artifact %s: %w", target, err)
-			}
-			if artifactInfo.Mode()&os.ModeSymlink != 0 || !artifactInfo.Mode().IsRegular() {
-				return "", false, fmt.Errorf("%w: Executor artifact %s is not a regular file", ErrInvalidLock, target)
 			}
 			actual, err := artifact.DigestFileContext(ctx, artifactPath)
 			if err != nil {
@@ -236,6 +232,43 @@ func ensureDirectoryChain(parent, child string) error {
 	return nil
 }
 
+// requireRegularFilePath rejects symlinks in every component between root and
+// the artifact. Checking only the final path with Lstat is insufficient because
+// an intermediate directory symlink redirects the lookup outside the install.
+func requireRegularFilePath(root, path string) error {
+	relative, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(relative) {
+		return fmt.Errorf("%w: artifact path escapes installation root", ErrInvalidLock)
+	}
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return fmt.Errorf("%w: artifact root is not a real directory", ErrInvalidLock)
+	}
+	components := strings.Split(relative, string(os.PathSeparator))
+	current := root
+	for index, component := range components {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: artifact path contains symlink %s", ErrInvalidLock, current)
+		}
+		if index == len(components)-1 {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("%w: artifact is not a regular file", ErrInvalidLock)
+			}
+		} else if !info.IsDir() {
+			return fmt.Errorf("%w: artifact parent is not a directory: %s", ErrInvalidLock, current)
+		}
+	}
+	return nil
+}
+
 func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
 	manifestPath := filepath.Join(root, LocalManifestFile)
 	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
@@ -267,12 +300,8 @@ func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module
 				return fmt.Errorf("%w: installed Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
 			path := filepath.Join(root, filepath.FromSlash(packagedArtifact.Path))
-			info, err := os.Lstat(path)
-			if err != nil {
+			if err := requireRegularFilePath(root, path); err != nil {
 				return fmt.Errorf("inspect installed Executor artifact %s: %w", target, err)
-			}
-			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				return fmt.Errorf("%w: installed Executor artifact %s is not a regular file", ErrInvalidLock, target)
 			}
 			actual, err := artifact.DigestFileContext(ctx, path)
 			if err != nil {

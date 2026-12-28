@@ -267,3 +267,26 @@ func TestLocalRegistryCandidatesRejectsReplacedRegistryRoot(t *testing.T) {
 		t.Fatal("Candidates accepted a registry root replaced by a symlink")
 	}
 }
+
+func TestLocalRegistryArchivePathRejectsInvalidLockedVersion(t *testing.T) {
+	root := t.TempDir()
+	writeLocalModule(t, root, "@acme/app", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := registry.Candidates(context.Background(), "@acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"../../outside", "not-semver", "01.0.0"} {
+		t.Run(version, func(t *testing.T) {
+			module := candidates[0].Module
+			module.Version = version
+			module.Source.Identity = "local:workspace/@acme/app@" + version
+			if _, err := registry.ArchivePath(context.Background(), "@acme/app", module); !errors.Is(err, ErrInvalidLock) {
+				t.Fatalf("ArchivePath error = %v, want ErrInvalidLock", err)
+			}
+		})
+	}
+}

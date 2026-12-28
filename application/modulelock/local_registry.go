@@ -66,6 +66,10 @@ func (r *LocalRegistry) ArchivePath(ctx context.Context, id string, module Modul
 	if err := ValidateID(id); err != nil {
 		return "", err
 	}
+	version, versionErr := semver.StrictNewVersion(module.Version)
+	if versionErr != nil || version.String() != module.Version {
+		return "", fmt.Errorf("%w: invalid locked local Module version %q", ErrInvalidLock, module.Version)
+	}
 	expectedIdentity := "local:" + r.name + "/" + id + "@" + module.Version
 	if module.Source.Type != "local" || module.Source.Identity != expectedIdentity {
 		return "", fmt.Errorf("%w: Module %s@%s does not belong to local registry %q", ErrInvalidLock, id, module.Version, r.name)

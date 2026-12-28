@@ -95,7 +95,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 			return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock)
 		}
 		manifestPath := filepath.Join(versionPath, LocalManifestFile)
-		manifest, readErr := readBoundedRegularFile(manifestPath, maxLocalManifest)
+		manifest, readErr := readBoundedRegularFileAtRoot(versionPath, LocalManifestFile, maxLocalManifest)
 		if readErr != nil {
 			return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr)
 		}
@@ -124,7 +124,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		return "", false, err
 	}
 	manifestPath := filepath.Join(stage, LocalManifestFile)
-	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
+	manifestBytes, err := readBoundedRegularFileAtRoot(stage, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return "", false, fmt.Errorf("read extracted Module manifest: %w", err)
 	}
@@ -164,9 +164,6 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 			actual, err := digestArtifactAtRoot(ctx, stage, packagedArtifact.Path)
 			if err != nil {
 				return "", false, fmt.Errorf("verify packaged Executor artifact %s: %w", target, err)
-			}
-			if err != nil {
-				return "", false, fmt.Errorf("digest packaged Executor artifact %s: %w", target, err)
 			}
 			if actual != digest {
 				return "", false, fmt.Errorf("%w: Executor artifact %s digest differs from lock", artifact.ErrChecksumMismatch, target)
@@ -259,6 +256,71 @@ func ensureDirectoryChain(parent, child string) error {
 		return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child)
 	}
 	return nil
+}
+
+// readBoundedRegularFileAtRoot reads a regular file relative to an opened
+// directory handle. Every path component is inspected without following
+// symlinks, and the final opened file is compared with the inspected inode.
+func readBoundedRegularFileAtRoot(rootPath, relative string, limit int64) ([]byte, error) {
+	raw := filepath.FromSlash(relative)
+	clean := filepath.Clean(raw)
+	if relative == "" || !filepath.IsLocal(raw) || clean != raw || clean == "." || limit < 0 {
+		return nil, fmt.Errorf("%w: invalid bounded file path or limit", ErrInvalidLock)
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, fmt.Errorf("open bounded file root: %w", err)
+	}
+	defer root.Close()
+
+	components := strings.Split(clean, string(os.PathSeparator))
+	current := ""
+	var expected os.FileInfo
+	for index, component := range components {
+		if component == "" || component == "." || component == ".." {
+			return nil, fmt.Errorf("%w: invalid bounded file path component", ErrInvalidLock)
+		}
+		if current == "" {
+			current = component
+		} else {
+			current = filepath.Join(current, component)
+		}
+		expected, err = root.Lstat(current)
+		if err != nil {
+			return nil, err
+		}
+		if expected.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: bounded file path contains symlink %s", ErrInvalidLock, current)
+		}
+		if index == len(components)-1 {
+			if !expected.Mode().IsRegular() || expected.Size() > limit {
+				return nil, fmt.Errorf("file is not a bounded regular file")
+			}
+		} else if !expected.IsDir() {
+			return nil, fmt.Errorf("%w: bounded file parent is not a directory: %s", ErrInvalidLock, current)
+		}
+	}
+
+	file, err := root.Open(clean)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(expected, opened) {
+		return nil, fmt.Errorf("%w: bounded file changed while opening", ErrInvalidLock)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	return data, nil
 }
 
 // digestArtifactAtRoot verifies and hashes an artifact through an opened
@@ -355,7 +417,7 @@ func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (strin
 
 func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
 	manifestPath := filepath.Join(root, LocalManifestFile)
-	manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
+	manifestBytes, err := readBoundedRegularFileAtRoot(root, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return err
 	}
@@ -386,9 +448,6 @@ func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module
 			actual, err := digestArtifactAtRoot(ctx, root, packagedArtifact.Path)
 			if err != nil {
 				return fmt.Errorf("verify installed Executor artifact %s: %w", target, err)
-			}
-			if err != nil {
-				return err
 			}
 			if actual != digest {
 				return fmt.Errorf("%w: installed Executor artifact %s digest differs from lock", artifact.ErrChecksumMismatch, target)

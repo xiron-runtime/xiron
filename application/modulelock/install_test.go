@@ -259,3 +259,42 @@ func TestDigestArtifactAtRootRejectsSymlinkAndTraversal(t *testing.T) {
 		t.Fatalf("symlink error = %v, want ErrInvalidLock", err)
 	}
 }
+ 
+func TestReadBoundedRegularFileAtRootRejectsSymlinksAndTraversal(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "meta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("bounded manifest")
+	if err := os.WriteFile(filepath.Join(root, "meta", "manifest.json"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readBoundedRegularFileAtRoot(root, "meta/manifest.json", int64(len(payload)))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("read bounded file = %q, %v", got, err)
+	}
+	if _, err := readBoundedRegularFileAtRoot(root, "meta/manifest.json", int64(len(payload)-1)); err == nil {
+		t.Fatal("oversized file accepted")
+	}
+	for _, invalid := range []string{"../manifest.json", "meta/../manifest.json", "./meta/manifest.json"} {
+		if _, err := readBoundedRegularFileAtRoot(root, invalid, 1024); !errors.Is(err, ErrInvalidLock) {
+			t.Errorf("path %q error = %v, want ErrInvalidLock", invalid, err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(outside, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "meta", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "meta")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(root, "meta")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := readBoundedRegularFileAtRoot(root, "meta/manifest.json", 1024); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlinked parent error = %v, want ErrInvalidLock", err)
+	}
+}

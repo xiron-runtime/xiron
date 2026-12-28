@@ -206,7 +206,6 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	return versionPath, reused, nil
 }
 
-
 func createInstallStage(moduleRoot *os.Root) (string, error) {
 	var entropy [16]byte
 	for attempt := 0; attempt < 8; attempt++ {
@@ -387,6 +386,7 @@ func readBoundedRegularFileFromRoot(root *os.Root, relative string, limit int64)
 	var expected os.FileInfo
 	var err error
 	var err error
+	var err error
 	for index, component := range components {
 		if component == "" || component == "." || component == ".." {
 			return nil, fmt.Errorf("%w: invalid bounded file path component", ErrInvalidLock)
@@ -462,6 +462,7 @@ func digestArtifactFromRoot(ctx context.Context, root *os.Root, relative string)
 	components := strings.Split(clean, string(os.PathSeparator))
 	current := ""
 	var expected os.FileInfo
+	var err error
 	for index, component := range components {
 		if component == "" || component == "." || component == ".." {
 			return "", fmt.Errorf("%w: invalid artifact path component", ErrInvalidLock)

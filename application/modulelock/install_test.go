@@ -259,7 +259,7 @@ func TestDigestArtifactAtRootRejectsSymlinkAndTraversal(t *testing.T) {
 		t.Fatalf("symlink error = %v, want ErrInvalidLock", err)
 	}
 }
- 
+
 func TestReadBoundedRegularFileAtRootRejectsSymlinksAndTraversal(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "meta"), 0o755); err != nil {

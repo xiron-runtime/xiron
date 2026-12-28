@@ -136,6 +136,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err != nil {
 		return "", false, fmt.Errorf("open Module staging directory: %w", err)
 	}
+	defer stageRoot.Close()
 	limits := artifact.ArchiveLimits{MaxEntries: installMaxEntries, MaxTotalBytes: installMaxBytes, MaxFileBytes: installMaxFileBytes, MaxPathBytes: 4096, MaxPathDepth: 32}
 	if err := artifact.ExtractTarGzContextWithLimitsAtRoot(ctx, object, stageRoot, limits); err != nil {
 		_ = stageRoot.Close()
@@ -384,6 +385,8 @@ func readBoundedRegularFileFromRoot(root *os.Root, relative string, limit int64)
 	components := strings.Split(clean, string(os.PathSeparator))
 	current := ""
 	var expected os.FileInfo
+	var err error
+	var err error
 	for index, component := range components {
 		if component == "" || component == "." || component == ".." {
 			return nil, fmt.Errorf("%w: invalid bounded file path component", ErrInvalidLock)

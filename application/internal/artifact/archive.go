@@ -90,6 +90,20 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	if err := limits.validate(); err != nil {
 		return err
 	}
+	// Preserve the path-based API's preflight guarantee: malformed archives
+	// must not create or modify the destination directory.
+	archiveFile, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	_, _, inspectErr := inspectArchive(ctx, archiveFile, limits)
+	closeErr := archiveFile.Close()
+	if inspectErr != nil {
+		return inspectErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
 	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err

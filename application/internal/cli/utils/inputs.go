@@ -74,6 +74,37 @@ func AuthoringInputs(root string, cfg config.Config, entry string) (project.Fing
 		in.Sources = append(in.Sources, capabilitiesDir)
 	}
 
+	// Module source trees are project authoring inputs just like capabilities
+	// and local Executors. The conventional ./modules root is implicit; extra
+	// roots are resolved by the config loader. Including them in the fingerprint
+	// prevents a changed local Module from reusing a stale project build record.
+	moduleRoots := make([]string, 0, len(cfg.Modules.LocalModules)+1)
+	conventionalModules := filepath.Join(root, "modules")
+	if dirExists(conventionalModules) {
+		moduleRoots = append(moduleRoots, conventionalModules)
+	}
+	moduleRoots = append(moduleRoots, cfg.Modules.LocalModules...)
+	seenModuleRoots := make(map[string]struct{}, len(moduleRoots))
+	for _, moduleRoot := range moduleRoots {
+		abs, err := filepath.Abs(moduleRoot)
+		if err != nil {
+			return in, fmt.Errorf("resolve local Module root %s: %w", moduleRoot, err)
+		}
+		abs = filepath.Clean(abs)
+		if _, exists := seenModuleRoots[abs]; exists {
+			continue
+		}
+		seenModuleRoots[abs] = struct{}{}
+		info, err := os.Stat(abs)
+		if err != nil {
+			return in, fmt.Errorf("inspect local Module root %s: %w", abs, err)
+		}
+		if !info.IsDir() {
+			return in, fmt.Errorf("local Module root %s is not a directory", abs)
+		}
+		in.Sources = append(in.Sources, abs)
+	}
+
 	return in, nil
 }
 

@@ -22,7 +22,6 @@ func TestProjectLockPath(t *testing.T) {
 	}
 }
 
- 
 func TestMergeRegistryDefinitionsUsesProjectConfigAndCLIOverrides(t *testing.T) {
 	got, err := mergeRegistryDefinitions([]config.ModuleRegistry{
 		{Name: "workspace", Path: "./registry"},
@@ -56,6 +55,7 @@ func TestMergeRegistryDefinitionsRejectsInvalidAndDuplicateConfiguration(t *test
 		{name: "duplicate configured name", configured: []config.ModuleRegistry{{Name: "workspace", Path: "./a"}, {Name: "workspace", Path: "./b"}}},
 		{name: "malformed override", overrides: []string{"workspace"}},
 		{name: "empty override path", overrides: []string{"workspace="}},
+		{name: "duplicate overrides", overrides: []string{"workspace=./a", "workspace=./b"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

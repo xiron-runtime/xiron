@@ -36,17 +36,21 @@ func newInstallCommand() *cobra.Command {
 			if cfg.ConfigFile == "" {
 				return fmt.Errorf("Module installation requires an Xiron project; run `xiron init` first")
 			}
+			lockPath = projectLockPath(cfg.ProjectDir, lockPath)
+			lock, err := modulelock.ReadFile(lockPath)
+			if err != nil {
+				return fmt.Errorf("read Module lockfile: %w", err)
+			}
+			if len(lock.Modules) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "restored 0 locked Modules")
+				return nil
+			}
 			registryDefinitions, err := mergeRegistryDefinitions(cfg.Modules.Registries, registryRoots)
 			if err != nil {
 				return err
 			}
 			if len(registryDefinitions) == 0 {
 				return fmt.Errorf("no Module registries configured; add modules.registries to project config or pass --registry name=path")
-			}
-			lockPath = projectLockPath(cfg.ProjectDir, lockPath)
-			lock, err := modulelock.ReadFile(lockPath)
-			if err != nil {
-				return fmt.Errorf("read Module lockfile: %w", err)
 			}
 			registries := make([]*modulelock.LocalRegistry, 0, len(registryDefinitions))
 			for _, definition := range registryDefinitions {
@@ -92,7 +96,6 @@ func projectLockPath(projectRoot, configured string) string {
 	return filepath.Join(projectRoot, configured)
 }
 
- 
 // mergeRegistryDefinitions starts with project-configured registries and lets
 // explicit CLI values override a registry with the same name. This keeps the
 // normal install path configuration-driven while retaining an escape hatch
@@ -112,12 +115,17 @@ func mergeRegistryDefinitions(configured []config.ModuleRegistry, overrides []st
 		indices[name] = len(definitions)
 		definitions = append(definitions, config.ModuleRegistry{Name: name, Path: path})
 	}
+	overridden := make(map[string]struct{}, len(overrides))
 	for _, value := range overrides {
 		name, path, found := strings.Cut(value, "=")
 		name, path = strings.TrimSpace(name), strings.TrimSpace(path)
 		if !found || name == "" || path == "" {
 			return nil, fmt.Errorf("invalid --registry %q: expected name=path", value)
 		}
+		if _, exists := overridden[name]; exists {
+			return nil, fmt.Errorf("duplicate --registry override %q", name)
+		}
+		overridden[name] = struct{}{}
 		if index, exists := indices[name]; exists {
 			definitions[index].Path = path
 			continue

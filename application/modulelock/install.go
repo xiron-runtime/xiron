@@ -272,8 +272,9 @@ func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (strin
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	clean := filepath.Clean(filepath.FromSlash(relative))
-	if relative == "" || !filepath.IsLocal(clean) || clean == "." {
+	raw := filepath.FromSlash(relative)
+	clean := filepath.Clean(raw)
+	if relative == "" || !filepath.IsLocal(raw) || clean != raw || clean == "." {
 		return "", fmt.Errorf("%w: artifact path escapes installation root", ErrInvalidLock)
 	}
 	root, err := os.OpenRoot(rootPath)

@@ -237,8 +237,10 @@ func TestDigestArtifactAtRootRejectsSymlinkAndTraversal(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("digestArtifactAtRoot = %q, %v; want %q", got, err, want)
 	}
-	if _, err := digestArtifactAtRoot(context.Background(), root, "../outside"); !errors.Is(err, ErrInvalidLock) {
-		t.Fatalf("traversal error = %v, want ErrInvalidLock", err)
+	for _, invalid := range []string{"../outside", "bin/../outside", "./bin/core"} {
+		if _, err := digestArtifactAtRoot(context.Background(), root, invalid); !errors.Is(err, ErrInvalidLock) {
+			t.Errorf("path %q error = %v, want ErrInvalidLock", invalid, err)
+		}
 	}
 	outside := filepath.Join(t.TempDir(), "core")
 	if err := os.WriteFile(outside, payload, 0o644); err != nil {

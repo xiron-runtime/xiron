@@ -66,7 +66,7 @@ func makeInstallFixture(t *testing.T, root, id, version string) (Lock, string) {
 func TestInstallLockedVerifiesCachesAndPublishesExactPackage(t *testing.T) {
 	root := t.TempDir()
 	lock, archive := makeInstallFixture(t, root, "@acme/app", "1.0.0")
-	options := InstallOptions{ArchivePath: archive, CASRoot: filepath.Join(root, "cas"), InstallRoot: filepath.Join(root, "modules")}
+	options := InstallOptions{ArchivePath: archive, CASRoot:     filepath.Join(root, "cas"), InstallRoot: filepath.Join(root, "modules")}
 	path, reused, err := InstallLocked(context.Background(), lock, "@acme/app", options)
 	if err != nil {
 		t.Fatal(err)

@@ -75,31 +75,25 @@ func (r *LocalRegistry) ArchivePath(ctx context.Context, id string, module Modul
 		return "", fmt.Errorf("%w: Module %s@%s does not belong to local registry %q", ErrInvalidLock, id, module.Version, r.name)
 	}
 	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
-	scopeDir := filepath.Join(r.root, "@"+scope)
-	moduleDir := filepath.Join(scopeDir, name)
-	releaseDir := filepath.Join(moduleDir, module.Version)
-	for _, directory := range []struct {
-		path string
-		name string
-	}{
-		{path: r.root, name: "registry root"},
-		{path: scopeDir, name: "scope"},
-		{path: moduleDir, name: "Module"},
-		{path: releaseDir, name: "release"},
-	} {
-		if err := requireLocalDirectory(directory.path, directory.name); err != nil {
-			return "", err
-		}
+	registryRoot, err := openLocalRegistryRoot(r.root)
+	if err != nil {
+		return "", err
 	}
-	archivePath := filepath.Join(releaseDir, localArchiveFile(name))
-	digest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
+	defer registryRoot.Close()
+	releaseRoot, err := openLocalDirectoryChain(registryRoot, "@"+scope, name, module.Version)
+	if err != nil {
+		return "", err
+	}
+	defer releaseRoot.Close()
+	archiveName := localArchiveFile(name)
+	digest, err := digestBoundedRegularFileFromRoot(ctx, releaseRoot, archiveName, maxLocalArchive)
 	if err != nil {
 		return "", err
 	}
 	if "sha256:"+digest != module.Archive.SHA256 {
 		return "", fmt.Errorf("%w: local Module archive %s@%s changed since lock resolution", ErrIntegrityConflict, id, module.Version)
 	}
-	return archivePath, nil
+	return filepath.Join(r.root, "@"+scope, name, module.Version, archiveName), nil
 }
 
 func requireLocalDirectory(path, description string) error {
@@ -181,19 +175,21 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := requireLocalDirectory(r.root, "registry root"); err != nil {
+	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
+	registryRoot, err := openLocalRegistryRoot(r.root)
+	if err != nil {
 		return nil, fmt.Errorf("inspect local Module registry root: %w", err)
 	}
-	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
-	scopeDir := filepath.Join(r.root, "@"+scope)
-	if err := requireCandidateDirectory(scopeDir, "scope", id); err != nil {
+	defer registryRoot.Close()
+	moduleRoot, err := openLocalDirectoryChain(registryRoot, "@"+scope, name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
+		}
 		return nil, err
 	}
-	moduleDir := filepath.Join(scopeDir, name)
-	if err := requireCandidateDirectory(moduleDir, "Module", id); err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(moduleDir)
+	defer moduleRoot.Close()
+	entries, err := moduleRoot.ReadDir(".")
 	if err != nil {
 		return nil, err
 	}
@@ -207,14 +203,17 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if err != nil || parsed.String() != version {
 			continue
 		}
-		dir := filepath.Join(moduleDir, version)
-		if err := requireLocalDirectory(dir, "release"); err != nil {
+		releaseRoot, err := moduleRoot.OpenRoot(version)
+		if err != nil {
 			return nil, err
 		}
-		manifestPath := filepath.Join(dir, LocalManifestFile)
-		manifestBytes, err := readBoundedRegularFile(manifestPath, maxLocalManifest)
+		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, maxLocalManifest)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", manifestPath, err)
+			_ = releaseRoot.Close()
+			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)
+		}
+		if err := releaseRoot.Close(); err != nil {
+			return nil, fmt.Errorf("close local Module %s@%s release root: %w", id, version, err)
 		}
 		var manifest localModuleManifest
 		decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
@@ -233,10 +232,17 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if manifest.Dependencies == nil {
 			manifest.Dependencies = map[string]string{}
 		}
-		archivePath := filepath.Join(dir, localArchiveFile(name))
-		archiveDigest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
+		releaseRoot, err = moduleRoot.OpenRoot(version)
+		if err != nil {
+			return nil, err
+		}
+		archiveDigest, err := digestBoundedRegularFileFromRoot(ctx, releaseRoot, localArchiveFile(name), maxLocalArchive)
+		closeErr := releaseRoot.Close()
 		if err != nil {
 			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err)
+		}
+		if closeErr != nil {
+			return nil, closeErr
 		}
 		manifestSum := sha256.Sum256(manifestBytes)
 		module := Module{
@@ -276,6 +282,109 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		return nil, fmt.Errorf("%w: %s", ErrRegistryNotFound, id)
 	}
 	return candidates, nil
+}
+
+
+func openLocalRegistryRoot(path string) (*os.Root, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, errors.New("local Module registry root is not a real directory")
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, errors.New("local Module registry root changed while opening")
+	}
+	return root, nil
+}
+
+func openLocalDirectoryChain(root *os.Root, components ...string) (*os.Root, error) {
+	current, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	for _, component := range components {
+		if component == "" || component == "." || component == ".." || !filepath.IsLocal(component) || filepath.Base(component) != component {
+			_ = current.Close()
+			return nil, errors.New("invalid local Module registry path component")
+		}
+		info, err := current.Lstat(component)
+		if err != nil {
+			_ = current.Close()
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = current.Close()
+			return nil, errors.New("unsafe local Module registry directory component")
+		}
+		next, err := current.OpenRoot(component)
+		if err != nil {
+			_ = current.Close()
+			return nil, err
+		}
+		opened, err := next.Stat(".")
+		if err != nil || !os.SameFile(info, opened) {
+			_ = next.Close()
+			_ = current.Close()
+			if err != nil { return nil, err }
+			return nil, errors.New("local Module registry directory changed while opening")
+		}
+		_ = current.Close()
+		current = next
+	}
+	return current, nil
+}
+
+func readBoundedRegularFileFromRoot(root *os.Root, name string, limit int64) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil { return nil, err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("file is not a bounded regular file")
+	}
+	file, err := root.Open(name)
+	if err != nil { return nil, err }
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil { return nil, err }
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, errors.New("file changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil { return nil, err }
+	if int64(len(data)) > limit { return nil, fmt.Errorf("file exceeds %d bytes", limit) }
+	return data, nil
+}
+
+func digestBoundedRegularFileFromRoot(ctx context.Context, root *os.Root, name string, limit int64) (string, error) {
+	info, err := root.Lstat(name)
+	if err != nil { return "", err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", errors.New("archive is not a bounded regular file")
+	}
+	file, err := root.Open(name)
+	if err != nil { return "", err }
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil { return "", err }
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "", errors.New("archive changed while opening")
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, &contextReader{ctx: ctx, reader: io.LimitReader(file, limit+1)})
+	if err != nil { return "", err }
+	if n > limit { return "", fmt.Errorf("archive exceeds %d bytes", limit) }
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func readBoundedRegularFile(path string, limit int64) ([]byte, error) {

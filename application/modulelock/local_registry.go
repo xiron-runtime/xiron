@@ -203,7 +203,7 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if err != nil || parsed.String() != version {
 			continue
 		}
-		releaseRoot, err := moduleRoot.OpenRoot(version)
+		releaseRoot, err := openLocalDirectoryChain(moduleRoot, version)
 		if err != nil {
 			return nil, err
 		}
@@ -232,7 +232,7 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		if manifest.Dependencies == nil {
 			manifest.Dependencies = map[string]string{}
 		}
-		releaseRoot, err = moduleRoot.OpenRoot(version)
+		releaseRoot, err = openLocalDirectoryChain(moduleRoot, version)
 		if err != nil {
 			return nil, err
 		}

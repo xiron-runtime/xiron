@@ -385,8 +385,6 @@ func readBoundedRegularFileFromRoot(root *os.Root, relative string, limit int64)
 	current := ""
 	var expected os.FileInfo
 	var err error
-	var err error
-	var err error
 	for index, component := range components {
 		if component == "" || component == "." || component == ".." {
 			return nil, fmt.Errorf("%w: invalid bounded file path component", ErrInvalidLock)

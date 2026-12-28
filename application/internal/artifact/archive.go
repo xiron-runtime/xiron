@@ -187,7 +187,7 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.CopyN(out, tr, expected.size)
+			_, copyErr := copyArchiveEntry(ctx, out, tr, expected.size)
 			closeErr := out.Close()
 			if copyErr != nil {
 				return fmt.Errorf("extract archive entry %q: %w", rel, copyErr)
@@ -226,6 +226,14 @@ func (r contextReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.r.Read(p)
+}
+
+// copyArchiveEntry applies cancellation checks while streaming an entry body.
+func copyArchiveEntry(ctx context.Context, dst io.Writer, src io.Reader, size int64) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return io.CopyN(dst, contextReader{ctx: ctx, r: src}, size)
 }
 
 func newTarReader(ctx context.Context, f *os.File) (*tar.Reader, *gzip.Reader, error) {

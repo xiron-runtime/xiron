@@ -371,6 +371,37 @@ func TestExtractTarGzAllowsDirectoryEntries(t *testing.T) {
 	}
 }
 
+type cancelDuringArchiveRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelDuringArchiveRead) Read(p []byte) (int, error) {
+	if r.reads > 0 {
+		return 0, errors.New("archive reader called after cancellation")
+	}
+	r.reads++
+	r.cancel()
+	return copy(p, []byte("first")), nil
+}
+
+func TestCopyArchiveEntryStopsWhenCancelledDuringBody(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	source := &cancelDuringArchiveRead{cancel: cancel}
+	var destination bytes.Buffer
+
+	n, err := copyArchiveEntry(ctx, &destination, source, 10)
+	if n != 5 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("copyArchiveEntry = (%d, %v), want (5, context.Canceled)", n, err)
+	}
+	if got := destination.String(); got != "first" {
+		t.Fatalf("copied body = %q, want only first chunk", got)
+	}
+	if source.reads != 1 {
+		t.Fatalf("archive reader calls = %d, want 1", source.reads)
+	}
+}
+
 func TestContextAwareTreeOperationsStopWhenCancelled(t *testing.T) {
 	root := t.TempDir()
 	source := filepath.Join(root, "source")

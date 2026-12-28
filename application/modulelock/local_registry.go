@@ -348,8 +348,8 @@ func openLocalDirectoryChain(root *os.Root, components ...string) (*os.Root, err
 			_ = next.Close()
 			_ = current.Close()
 			if err != nil {
-		return nil, err
-	}
+				return nil, err
+			}
 			return nil, errors.New("local Module registry directory changed while opening")
 		}
 		_ = current.Close()
@@ -383,7 +383,9 @@ func digestBoundedRegularFileFromRoot(ctx context.Context, root *os.Root, name s
 	if err != nil {
 		return "", err
 	}
-	if n > limit { return "", fmt.Errorf("archive exceeds %d bytes", limit) }
+	if n > limit {
+		return "", fmt.Errorf("archive exceeds %d bytes", limit)
+	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 

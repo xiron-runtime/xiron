@@ -297,4 +297,16 @@ func TestReadBoundedRegularFileAtRootRejectsSymlinksAndTraversal(t *testing.T) {
 	if _, err := readBoundedRegularFileAtRoot(root, "meta/manifest.json", 1024); !errors.Is(err, ErrInvalidLock) {
 		t.Fatalf("symlinked parent error = %v, want ErrInvalidLock", err)
 	}
+	if err := os.Remove(filepath.Join(root, "meta")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "meta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "meta", "manifest.json")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := readBoundedRegularFileAtRoot(root, "meta/manifest.json", 1024); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlinked file error = %v, want ErrInvalidLock", err)
+	}
 }

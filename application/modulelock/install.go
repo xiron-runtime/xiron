@@ -94,7 +94,6 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock)
 		}
-		manifestPath := filepath.Join(versionPath, LocalManifestFile)
 		manifest, readErr := readBoundedRegularFileAtRoot(versionPath, LocalManifestFile, maxLocalManifest)
 		if readErr != nil {
 			return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr)
@@ -123,7 +122,6 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	manifestPath := filepath.Join(stage, LocalManifestFile)
 	manifestBytes, err := readBoundedRegularFileAtRoot(stage, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return "", false, fmt.Errorf("read extracted Module manifest: %w", err)
@@ -416,7 +414,6 @@ func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (strin
 }
 
 func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
-	manifestPath := filepath.Join(root, LocalManifestFile)
 	manifestBytes, err := readBoundedRegularFileAtRoot(root, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return err

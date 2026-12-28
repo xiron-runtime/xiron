@@ -311,7 +311,6 @@ func TestReadBoundedRegularFileAtRootRejectsSymlinksAndTraversal(t *testing.T) {
 	}
 }
 
-
 func TestInstallDirectoryHelpersRejectSymlinkedComponents(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "real")

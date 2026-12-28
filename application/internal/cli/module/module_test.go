@@ -47,9 +47,9 @@ func TestMergeRegistryDefinitionsUsesProjectConfigAndCLIOverrides(t *testing.T) 
 
 func TestMergeRegistryDefinitionsRejectsInvalidAndDuplicateConfiguration(t *testing.T) {
 	cases := []struct {
-		name string
+		name       string
 		configured []config.ModuleRegistry
-		overrides []string
+		overrides  []string
 	}{
 		{name: "empty configured path", configured: []config.ModuleRegistry{{Name: "workspace"}}},
 		{name: "duplicate configured name", configured: []config.ModuleRegistry{{Name: "workspace", Path: "./a"}, {Name: "workspace", Path: "./b"}}},

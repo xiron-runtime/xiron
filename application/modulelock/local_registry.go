@@ -223,8 +223,13 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 			_ = releaseRoot.Close()
 			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)
 		}
-		if err := releaseRoot.Close(); err != nil {
-			return nil, fmt.Errorf("close local Module %s@%s release root: %w", id, version, err)
+		archiveDigest, digestErr := digestBoundedRegularFileFromRoot(ctx, releaseRoot, localArchiveFile(name), maxLocalArchive)
+		closeErr := releaseRoot.Close()
+		if digestErr != nil {
+			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, digestErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close local Module %s@%s release root: %w", id, version, closeErr)
 		}
 		var manifest localModuleManifest
 		decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
@@ -242,18 +247,6 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		}
 		if manifest.Dependencies == nil {
 			manifest.Dependencies = map[string]string{}
-		}
-		releaseRoot, err = openLocalDirectoryChain(moduleRoot, version)
-		if err != nil {
-			return nil, err
-		}
-		archiveDigest, err := digestBoundedRegularFileFromRoot(ctx, releaseRoot, localArchiveFile(name), maxLocalArchive)
-		closeErr := releaseRoot.Close()
-		if err != nil {
-			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, err)
-		}
-		if closeErr != nil {
-			return nil, closeErr
 		}
 		manifestSum := sha256.Sum256(manifestBytes)
 		module := Module{

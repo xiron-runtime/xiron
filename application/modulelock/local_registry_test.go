@@ -197,3 +197,53 @@ func TestLocalRegistryArchivePathRequiresLockedProvenanceAndDigest(t *testing.T)
 		t.Fatalf("changed archive error = %v", err)
 	}
 }
+
+func TestLocalRegistryArchivePathRejectsSymlinkedAncestors(t *testing.T) {
+	for _, ancestor := range []string{"registry root", "scope", "Module"} {
+		t.Run(ancestor, func(t *testing.T) {
+			parent := t.TempDir()
+			root := filepath.Join(parent, "registry")
+			writeLocalModule(t, root, "@acme/app", "1.0.0")
+			registry, err := NewLocalRegistry("workspace", root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidates, err := registry.Candidates(context.Background(), "@acme/app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			module := candidates[0].Module
+
+			outside := filepath.Join(parent, "outside")
+			switch ancestor {
+			case "registry root":
+				if err := os.Rename(root, outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, root); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			case "scope":
+				if err := os.MkdirAll(outside, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(root, "@acme"), filepath.Join(parent, "scope-original")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(parent, "scope-original"), filepath.Join(root, "@acme")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			case "Module":
+				if err := os.Rename(filepath.Join(root, "@acme", "app"), outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(root, "@acme", "app")); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			if _, err := registry.ArchivePath(context.Background(), "@acme/app", module); err == nil {
+				t.Fatalf("ArchivePath accepted a symlinked %s ancestor", ancestor)
+			}
+		})
+	}
+}

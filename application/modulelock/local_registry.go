@@ -71,13 +71,21 @@ func (r *LocalRegistry) ArchivePath(ctx context.Context, id string, module Modul
 		return "", fmt.Errorf("%w: Module %s@%s does not belong to local registry %q", ErrInvalidLock, id, module.Version, r.name)
 	}
 	scope, name, _ := strings.Cut(strings.TrimPrefix(id, "@"), "/")
-	releaseDir := filepath.Join(r.root, "@"+scope, name, module.Version)
-	info, err := os.Lstat(releaseDir)
-	if err != nil {
-		return "", err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", fmt.Errorf("unsafe local Module release directory %s", releaseDir)
+	scopeDir := filepath.Join(r.root, "@"+scope)
+	moduleDir := filepath.Join(scopeDir, name)
+	releaseDir := filepath.Join(moduleDir, module.Version)
+	for _, directory := range []struct {
+		path string
+		name string
+	}{
+		{path: r.root, name: "registry root"},
+		{path: scopeDir, name: "scope"},
+		{path: moduleDir, name: "Module"},
+		{path: releaseDir, name: "release"},
+	} {
+		if err := requireLocalDirectory(directory.path, directory.name); err != nil {
+			return "", err
+		}
 	}
 	archivePath := filepath.Join(releaseDir, localArchiveFile(name))
 	digest, err := digestBoundedRegularFile(ctx, archivePath, maxLocalArchive)
@@ -88,6 +96,17 @@ func (r *LocalRegistry) ArchivePath(ctx context.Context, id string, module Modul
 		return "", fmt.Errorf("%w: local Module archive %s@%s changed since lock resolution", ErrIntegrityConflict, id, module.Version)
 	}
 	return archivePath, nil
+}
+
+func requireLocalDirectory(path, description string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("unsafe local Module %s directory %s", description, path)
+	}
+	return nil
 }
 
 func (r *LocalRegistry) Name() string {

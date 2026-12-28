@@ -189,7 +189,18 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 		return nil, err
 	}
 	defer moduleRoot.Close()
-	entries, err := moduleRoot.ReadDir(".")
+	directory, err := moduleRoot.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := directory.ReadDir(-1)
+	closeErr := directory.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +295,6 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	return candidates, nil
 }
 
-
 func openLocalRegistryRoot(path string) (*os.Root, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -337,7 +347,9 @@ func openLocalDirectoryChain(root *os.Root, components ...string) (*os.Root, err
 		if err != nil || !os.SameFile(info, opened) {
 			_ = next.Close()
 			_ = current.Close()
-			if err != nil { return nil, err }
+			if err != nil {
+		return nil, err
+	}
 			return nil, errors.New("local Module registry directory changed while opening")
 		}
 		_ = current.Close()
@@ -346,43 +358,31 @@ func openLocalDirectoryChain(root *os.Root, components ...string) (*os.Root, err
 	return current, nil
 }
 
-func readBoundedRegularFileFromRoot(root *os.Root, name string, limit int64) ([]byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil { return nil, err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, errors.New("file is not a bounded regular file")
-	}
-	file, err := root.Open(name)
-	if err != nil { return nil, err }
-	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil { return nil, err }
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return nil, errors.New("file changed while opening")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil { return nil, err }
-	if int64(len(data)) > limit { return nil, fmt.Errorf("file exceeds %d bytes", limit) }
-	return data, nil
-}
-
 func digestBoundedRegularFileFromRoot(ctx context.Context, root *os.Root, name string, limit int64) (string, error) {
 	info, err := root.Lstat(name)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
 		return "", errors.New("archive is not a bounded regular file")
 	}
 	file, err := root.Open(name)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return "", errors.New("archive changed while opening")
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, &contextReader{ctx: ctx, reader: io.LimitReader(file, limit+1)})
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	if n > limit { return "", fmt.Errorf("archive exceeds %d bytes", limit) }
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }

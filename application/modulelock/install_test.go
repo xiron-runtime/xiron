@@ -381,3 +381,49 @@ func TestInstallRootHelpersUseOpenedModuleDirectoryForPublication(t *testing.T) 
 		t.Fatalf("replacement path unexpectedly received publication: %v", err)
 	}
 }
+
+func TestCreateAndPublishInstallStageThroughRetainedRoot(t *testing.T) {
+	parent := t.TempDir()
+	modulePath := filepath.Join(parent, "module")
+	if err := os.Mkdir(modulePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moduleRoot, err := os.OpenRoot(modulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer moduleRoot.Close()
+	stageName, err := createInstallStage(moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stageName, ".install-stage-") || filepath.Base(stageName) != stageName {
+		t.Fatalf("unsafe stage name %q", stageName)
+	}
+	stageRoot, err := moduleRoot.OpenRoot(stageName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageRoot.WriteFile("payload", []byte("verified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageRoot.Close(); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(parent, "original-module")
+	if err := os.Rename(modulePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(modulePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallStageNameAtRoot(moduleRoot, stageName, "1.0.0"); err != nil {
+		t.Fatalf("publish through retained Module root: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(moved, "1.0.0", "payload")); err != nil || string(got) != "verified" {
+		t.Fatalf("published payload = %q, err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(modulePath, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement Module path received publication: %v", err)
+	}
+}

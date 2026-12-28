@@ -90,6 +90,41 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	if err := limits.validate(); err != nil {
 		return err
 	}
+	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(dst)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: destination %q is not a real directory", ErrManifestInvalid, dst)
+	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return ExtractTarGzContextWithLimitsAtRoot(ctx, archivePath, root, limits)
+}
+
+// ExtractTarGzContextWithLimitsAtRoot extracts into a retained directory handle.
+// Replacing the path used to open root cannot redirect extracted files.
+func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits) error {
+	if root == nil {
+		return errors.New("archive extraction root is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := limits.validate(); err != nil {
+		return err
+	}
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -106,27 +141,6 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return err
-		}
-	}
-	info, err := os.Lstat(dst)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: destination %q is a symbolic link", ErrManifestInvalid, dst)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%w: destination %q is not a directory", ErrManifestInvalid, dst)
-	}
-	root, err := os.OpenRoot(dst)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable

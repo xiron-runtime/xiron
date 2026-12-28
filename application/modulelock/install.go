@@ -2,6 +2,7 @@ package modulelock
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -126,19 +127,24 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 		return "", false, statErr
 	}
 
-	stage, err := os.MkdirTemp(modulePath, ".install-stage-*")
+	stageName, err := createInstallStage(moduleRoot)
 	if err != nil {
 		return "", false, err
 	}
-	defer os.RemoveAll(stage)
+	defer func() { _ = moduleRoot.RemoveAll(stageName) }()
+	stageRoot, err := moduleRoot.OpenRoot(stageName)
+	if err != nil {
+		return "", false, fmt.Errorf("open Module staging directory: %w", err)
+	}
 	limits := artifact.ArchiveLimits{MaxEntries: installMaxEntries, MaxTotalBytes: installMaxBytes, MaxFileBytes: installMaxFileBytes, MaxPathBytes: 4096, MaxPathDepth: 32}
-	if err := artifact.ExtractTarGzContextWithLimits(ctx, object, stage, limits); err != nil {
+	if err := artifact.ExtractTarGzContextWithLimitsAtRoot(ctx, object, stageRoot, limits); err != nil {
+		_ = stageRoot.Close()
 		return "", false, fmt.Errorf("extract locked Module %s@%s: %w", moduleID, module.Version, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	manifestBytes, err := readBoundedRegularFileAtRoot(stage, LocalManifestFile, maxLocalManifest)
+	manifestBytes, err := readBoundedRegularFileFromRoot(stageRoot, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return "", false, fmt.Errorf("read extracted Module manifest: %w", err)
 	}
@@ -175,7 +181,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
 				return "", false, fmt.Errorf("%w: extracted Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
-			actual, err := digestArtifactAtRoot(ctx, stage, packagedArtifact.Path)
+			actual, err := digestArtifactFromRoot(ctx, stageRoot, packagedArtifact.Path)
 			if err != nil {
 				return "", false, fmt.Errorf("verify packaged Executor artifact %s: %w", target, err)
 			}
@@ -184,16 +190,47 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 			}
 		}
 	}
+	if err := stageRoot.Close(); err != nil {
+		return "", false, fmt.Errorf("close verified Module staging directory: %w", err)
+	}
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	if err := publishInstallStageAtRoot(moduleRoot, modulePath, stage, module.Version); err != nil {
+	if err := publishInstallStageNameAtRoot(moduleRoot, stageName, module.Version); err != nil {
 		if info, statErr := moduleRoot.Lstat(module.Version); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			return "", false, fmt.Errorf("%w: installation destination appeared concurrently", ErrIntegrityConflict)
 		}
 		return "", false, fmt.Errorf("publish installed Module: %w", err)
 	}
 	return versionPath, reused, nil
+}
+
+
+func createInstallStage(moduleRoot *os.Root) (string, error) {
+	var entropy [16]byte
+	for attempt := 0; attempt < 8; attempt++ {
+		if _, err := rand.Read(entropy[:]); err != nil {
+			return "", fmt.Errorf("generate Module staging name: %w", err)
+		}
+		name := ".install-stage-" + hex.EncodeToString(entropy[:])
+		if err := moduleRoot.Mkdir(name, 0o700); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return "", fmt.Errorf("create Module staging directory: %w", err)
+		}
+		info, err := moduleRoot.Lstat(name)
+		if err != nil {
+			_ = moduleRoot.RemoveAll(name)
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = moduleRoot.RemoveAll(name)
+			return "", fmt.Errorf("%w: staging entry is not a real directory", ErrInvalidLock)
+		}
+		return name, nil
+	}
+	return "", errors.New("could not allocate a unique Module staging directory")
 }
 
 // publishInstallStage renames a completed staging directory through an open
@@ -209,9 +246,6 @@ func publishInstallStage(modulePath, stagePath, version string) error {
 }
 
 func publishInstallStageAtRoot(moduleRoot *os.Root, modulePath, stagePath, version string) error {
-	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
-		return fmt.Errorf("%w: invalid installation version path", ErrInvalidLock)
-	}
 	stageAbs, err := filepath.Abs(stagePath)
 	if err != nil {
 		return err
@@ -220,10 +254,27 @@ func publishInstallStageAtRoot(moduleRoot *os.Root, modulePath, stagePath, versi
 	if err != nil {
 		return err
 	}
-	if filepath.Dir(stageAbs) != filepath.Clean(moduleAbs) || !strings.HasPrefix(filepath.Base(stageAbs), ".install-stage-") {
+	if filepath.Dir(stageAbs) != filepath.Clean(moduleAbs) {
 		return fmt.Errorf("%w: staging directory is outside Module installation directory", ErrInvalidLock)
 	}
-	if err := moduleRoot.Rename(filepath.Base(stageAbs), version); err != nil {
+	return publishInstallStageNameAtRoot(moduleRoot, filepath.Base(stageAbs), version)
+}
+
+func publishInstallStageNameAtRoot(moduleRoot *os.Root, stageName, version string) error {
+	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
+		return fmt.Errorf("%w: invalid installation version path", ErrInvalidLock)
+	}
+	if !strings.HasPrefix(stageName, ".install-stage-") || !filepath.IsLocal(stageName) || filepath.Base(stageName) != stageName {
+		return fmt.Errorf("%w: invalid staging directory name", ErrInvalidLock)
+	}
+	info, err := moduleRoot.Lstat(stageName)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: staging entry is not a real directory", ErrInvalidLock)
+	}
+	if err := moduleRoot.Rename(stageName, version); err != nil {
 		return fmt.Errorf("publish installed Module: %w", err)
 	}
 	return nil

@@ -922,3 +922,34 @@ func TestExtractTarGzContextWithLimitsAcceptsNilContext(t *testing.T) {
 		t.Fatalf("extracted payload = %q, err=%v", got, err)
 	}
 }
+
+func TestExtractTarGzAtRootStaysAnchoredAfterPathReplacement(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "package.tar.gz")
+	writeTarGz(t, archive, map[string]string{"pkg/bin/runtime": "anchored"})
+	destination := filepath.Join(dir, "stage")
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	moved := filepath.Join(dir, "original-stage")
+	if err := os.Rename(destination, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractTarGzContextWithLimitsAtRoot(context.Background(), archive, root, ArchiveLimits{}); err != nil {
+		t.Fatalf("extract through retained root: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(moved, "bin", "runtime")); err != nil || string(got) != "anchored" {
+		t.Fatalf("original stage payload = %q, err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(destination, "bin", "runtime")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement stage received extracted payload: %v", err)
+	}
+}

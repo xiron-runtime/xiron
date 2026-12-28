@@ -217,43 +217,80 @@ func ensureRealDirectory(path string) error {
 	}
 	absolute = filepath.Clean(absolute)
 	volume := filepath.VolumeName(absolute)
-	current := volume + string(os.PathSeparator)
-	remaining := strings.TrimPrefix(absolute, current)
-	for _, component := range strings.Split(remaining, string(os.PathSeparator)) {
-		if component == "" || component == "." {
-			continue
+	rootPath := volume + string(os.PathSeparator)
+	relative, err := filepath.Rel(rootPath, absolute)
+	if err != nil || !filepath.IsLocal(relative) && relative != "." {
+		return fmt.Errorf("%w: invalid installation root", ErrInvalidLock)
+	}
+
+	current, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return fmt.Errorf("open installation filesystem root: %w", err)
+	}
+	defer current.Close()
+	if relative == "." {
+		return nil
+	}
+	for _, component := range strings.Split(relative, string(os.PathSeparator)) {
+		next, openErr := openOrCreateDirectoryAtRoot(current, component)
+		if openErr != nil {
+			return openErr
 		}
-		current = filepath.Join(current, component)
-		if err := os.Mkdir(current, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		info, err := os.Lstat(current)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("%w: directory component %s is not a real directory", ErrInvalidLock, current)
-		}
+		_ = current.Close()
+		current = next
 	}
 	return nil
 }
 
+// ensureDirectoryChain creates one child directory through an opened parent
+// handle. The child is verified against the directory handle actually opened.
 func ensureDirectoryChain(parent, child string) error {
 	relative, err := filepath.Rel(parent, child)
-	if err != nil || !filepath.IsLocal(relative) {
+	if err != nil || relative == "." || !filepath.IsLocal(relative) || filepath.Base(relative) != relative {
 		return fmt.Errorf("%w: invalid installation path", ErrInvalidLock)
 	}
-	if err := os.Mkdir(child, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	parentRoot, err := os.OpenRoot(parent)
+	if err != nil {
+		return fmt.Errorf("open installation parent: %w", err)
 	}
-	info, err := os.Lstat(child)
+	defer parentRoot.Close()
+	childRoot, err := openOrCreateDirectoryAtRoot(parentRoot, relative)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%w: installation path %s is not a real directory", ErrInvalidLock, child)
+	return childRoot.Close()
+}
+
+// openOrCreateDirectoryAtRoot creates a single directory component relative
+// to parent and verifies that the opened directory is the inspected inode.
+func openOrCreateDirectoryAtRoot(parent *os.Root, name string) (*os.Root, error) {
+	if name == "" || name == "." || name == ".." || !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return nil, fmt.Errorf("%w: invalid installation directory component", ErrInvalidLock)
 	}
-	return nil
+	if err := parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	inspected, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if inspected.Mode()&os.ModeSymlink != 0 || !inspected.IsDir() {
+		return nil, fmt.Errorf("%w: installation directory %s is not a real directory", ErrInvalidLock, name)
+	}
+	openedRoot, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := openedRoot.Stat(".")
+	if err != nil {
+		_ = openedRoot.Close()
+		return nil, err
+	}
+	if !opened.IsDir() || !os.SameFile(inspected, opened) {
+		_ = openedRoot.Close()
+		return nil, fmt.Errorf("%w: installation directory %s changed while opening", ErrInvalidLock, name)
+	}
+	return openedRoot, nil
 }
 
 // readBoundedRegularFileAtRoot reads a regular file relative to an opened

@@ -310,3 +310,42 @@ func TestReadBoundedRegularFileAtRootRejectsSymlinksAndTraversal(t *testing.T) {
 		t.Fatalf("symlinked file error = %v, want ErrInvalidLock", err)
 	}
 }
+
+
+func TestInstallDirectoryHelpersRejectSymlinkedComponents(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := ensureRealDirectory(filepath.Join(link, "nested")); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlinked ancestor error = %v, want ErrInvalidLock", err)
+	}
+	parent := filepath.Join(root, "parent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(parent, "child")
+	if err := os.Symlink(real, child); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := ensureDirectoryChain(parent, child); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlinked child error = %v, want ErrInvalidLock", err)
+	}
+}
+
+func TestEnsureRealDirectoryCreatesNestedPathThroughRootHandles(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "scope", "module", "1.0.0")
+	if err := ensureRealDirectory(target); err != nil {
+		t.Fatalf("ensure nested directory: %v", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("created directory info=%v err=%v", info, err)
+	}
+}

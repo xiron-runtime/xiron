@@ -33,7 +33,7 @@ func TestInstallLockedGraphResolvesOnlyExactSelectionsInDependencyOrder(t *testi
 		if id == "@acme/root" {
 			return "", sentinel
 		}
-		return "", nil
+		return "base.tar", nil
 	})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("error = %v, want resolver failure", err)

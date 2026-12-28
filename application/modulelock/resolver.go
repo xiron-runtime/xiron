@@ -82,15 +82,49 @@ func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, pr
 	}
 	lock := New()
 	lock.Project = project
+	resolvedConstraints := collectResolvedRequirements(roots, resolved)
 	for id, candidate := range resolved {
 		module := candidate.Module
-		module.Requested = combineConstraints(constraints[id])
+		module.Requested = combineConstraints(resolvedConstraints[id])
 		lock.Modules[id] = module
 	}
 	if err := lock.Validate(); err != nil {
 		return Lock{}, fmt.Errorf("resolved Module graph is invalid: %w", err)
 	}
 	return lock, nil
+}
+
+func collectResolvedRequirements(roots map[string]Requirement, selected map[string]Candidate) map[string][]Requirement {
+	constraints := make(map[string][]Requirement, len(selected))
+	pending := make([]string, 0, len(roots))
+	for id, requirement := range roots {
+		constraints[id] = append(constraints[id], requirement)
+		pending = append(pending, id)
+	}
+	sort.Strings(pending)
+	visited := make(map[string]bool, len(selected))
+	for len(pending) > 0 {
+		id := pending[0]
+		pending = pending[1:]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		candidate, ok := selected[id]
+		if !ok {
+			continue
+		}
+		dependencies := make([]string, 0, len(candidate.Module.Dependencies))
+		for dependency := range candidate.Module.Dependencies {
+			dependencies = append(dependencies, dependency)
+		}
+		sort.Strings(dependencies)
+		for _, dependency := range dependencies {
+			constraints[dependency] = append(constraints[dependency], Requirement{Version: candidate.Module.Dependencies[dependency]})
+			pending = append(pending, dependency)
+		}
+	}
+	return constraints
 }
 
 func (r *Resolver) search(

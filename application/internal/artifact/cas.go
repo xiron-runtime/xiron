@@ -79,6 +79,12 @@ func (s *FileCAS) Lookup(ctx context.Context, digest string) (string, bool, erro
 // is returned without copying. Per-digest OS locks make concurrent writers
 // converge on one complete object across processes.
 func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string) (path string, reused bool, err error) {
+	if ctx == nil {
+		return "", false, errors.New("artifact CAS context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	sourceInfo, err := os.Lstat(source)
 	if err != nil {
 		return "", false, err
@@ -86,10 +92,25 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 	if sourceInfo.Mode()&os.ModeSymlink != 0 || !sourceInfo.Mode().IsRegular() {
 		return "", false, fmt.Errorf("%w: CAS source %q is not a regular file", ErrManifestInvalid, source)
 	}
-	digest, err := digestRegularFileContext(ctx, source, sourceInfo)
+	// Open once and retain this descriptor through hashing and staging. A path
+	// replacement after this point cannot redirect the bytes being published.
+	input, err := os.Open(source)
 	if err != nil {
+		return "", false, err
+	}
+	defer input.Close()
+	openedInfo, err := input.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if !openedInfo.Mode().IsRegular() || !os.SameFile(sourceInfo, openedInfo) {
+		return "", false, fmt.Errorf("%w: CAS source changed while opening", ErrManifestInvalid)
+	}
+	hash := sha256.New()
+	if _, err := copyWithContext(ctx, hash, input); err != nil {
 		return "", false, fmt.Errorf("hash CAS source: %w", err)
 	}
+	digest := "sha256:" + hex.EncodeToString(hash.Sum(nil))
 	if strings.TrimSpace(expectedDigest) != "" {
 		expected, err := canonicalFileDigest(expectedDigest)
 		if err != nil {
@@ -119,45 +140,27 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return "", false, statErr
 	}
-
-	input, err := os.Open(source)
-	if err != nil {
-		return "", false, err
-	}
-	openedInfo, err := input.Stat()
-	if err != nil {
-		_ = input.Close()
-		return "", false, err
-	}
-	if !openedInfo.Mode().IsRegular() || !os.SameFile(sourceInfo, openedInfo) {
-		_ = input.Close()
-		return "", false, fmt.Errorf("%w: CAS source changed while opening", ErrManifestInvalid)
+	if _, err := input.Seek(0, 0); err != nil {
+		return "", false, fmt.Errorf("rewind verified CAS source: %w", err)
 	}
 	stage, err := os.CreateTemp(filepath.Dir(object), ".stage-*")
 	if err != nil {
-		_ = input.Close()
 		return "", false, err
 	}
 	stagePath := stage.Name()
 	defer os.Remove(stagePath)
 	mode := os.FileMode(0o644)
-	if sourceInfo.Mode().Perm()&0o111 != 0 {
+	if openedInfo.Mode().Perm()&0o111 != 0 {
 		mode = 0o755
 	}
 	if err := stage.Chmod(mode); err != nil {
-		_ = input.Close()
 		_ = stage.Close()
 		return "", false, err
 	}
 	_, copyErr := copyWithContext(ctx, stage, input)
-	inputCloseErr := input.Close()
 	if copyErr != nil {
 		_ = stage.Close()
 		return "", false, copyErr
-	}
-	if inputCloseErr != nil {
-		_ = stage.Close()
-		return "", false, inputCloseErr
 	}
 	if err := stage.Sync(); err != nil {
 		_ = stage.Close()

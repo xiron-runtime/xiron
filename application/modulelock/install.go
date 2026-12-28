@@ -177,13 +177,43 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	if err := os.Rename(stage, versionPath); err != nil {
+	if err := publishInstallStage(modulePath, stage, module.Version); err != nil {
 		if info, statErr := os.Lstat(versionPath); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			return "", false, fmt.Errorf("%w: installation destination appeared concurrently", ErrIntegrityConflict)
 		}
 		return "", false, fmt.Errorf("publish installed Module: %w", err)
 	}
 	return versionPath, reused, nil
+}
+
+// publishInstallStage renames a completed staging directory through an open
+// directory handle. This anchors publication to the module directory inode and
+// prevents a replaced path ancestor from redirecting the final rename.
+func publishInstallStage(modulePath, stagePath, version string) error {
+	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
+		return fmt.Errorf("%w: invalid installation version path", ErrInvalidLock)
+	}
+	moduleRoot, err := os.OpenRoot(modulePath)
+	if err != nil {
+		return fmt.Errorf("open Module installation directory: %w", err)
+	}
+	defer moduleRoot.Close()
+
+	stageAbs, err := filepath.Abs(stagePath)
+	if err != nil {
+		return err
+	}
+	moduleAbs, err := filepath.Abs(modulePath)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(stageAbs) != filepath.Clean(moduleAbs) || !strings.HasPrefix(filepath.Base(stageAbs), ".install-stage-") {
+		return fmt.Errorf("%w: staging directory is outside Module installation directory", ErrInvalidLock)
+	}
+	if err := moduleRoot.Rename(filepath.Base(stageAbs), version); err != nil {
+		return fmt.Errorf("publish installed Module: %w", err)
+	}
+	return nil
 }
 
 func ensureRealDirectory(path string) error {

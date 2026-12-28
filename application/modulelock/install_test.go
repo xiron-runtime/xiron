@@ -190,3 +190,35 @@ func TestInstallLockedRejectsSymlinkedArtifactParentOnReuse(t *testing.T) {
 		t.Fatalf("symlinked artifact parent error = %v, want ErrInvalidLock", err)
 	}
 }
+
+func TestPublishInstallStageRequiresContainedStageAndVersion(t *testing.T) {
+	root := t.TempDir()
+	modulePath := filepath.Join(root, "module")
+	if err := os.Mkdir(modulePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(modulePath, ".install-stage-test")
+	if err := os.Mkdir(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallStage(modulePath, stage, "1.0.0"); err != nil {
+		t.Fatalf("publish valid stage: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(modulePath, "1.0.0")); err != nil || !info.IsDir() {
+		t.Fatalf("published version directory missing: info=%v err=%v", info, err)
+	}
+
+	outside := filepath.Join(root, ".install-stage-outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallStage(modulePath, outside, "2.0.0"); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("outside stage error = %v, want ErrInvalidLock", err)
+	}
+	if err := publishInstallStage(modulePath, filepath.Join(modulePath, ".install-stage-invalid"), "../escape"); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("invalid version error = %v, want ErrInvalidLock", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "escape")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid publication created escaped destination: %v", err)
+	}
+}

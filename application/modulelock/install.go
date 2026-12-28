@@ -227,7 +227,7 @@ func ensureRealDirectory(path string) error {
 	if err != nil {
 		return fmt.Errorf("open installation filesystem root: %w", err)
 	}
-	defer current.Close()
+	defer func() { _ = current.Close() }()
 	if relative == "." {
 		return nil
 	}

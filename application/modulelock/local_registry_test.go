@@ -290,3 +290,47 @@ func TestLocalRegistryArchivePathRejectsInvalidLockedVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalRegistryCandidatesRejectsSymlinkedReleaseDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "registry")
+	dir := writeLocalModule(t, root, "@acme/app", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "release-original")
+	if err := os.Rename(dir, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := registry.Candidates(context.Background(), "@acme/app"); err == nil {
+		t.Fatal("Candidates accepted a release directory replaced by a symlink")
+	}
+}
+
+func TestLocalRegistryArchivePathRejectsSymlinkedReleaseDirectory(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "registry")
+	dir := writeLocalModule(t, root, "@acme/app", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := registry.Candidates(context.Background(), "@acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "release-original")
+	if err := os.Rename(dir, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := registry.ArchivePath(context.Background(), "@acme/app", candidates[0].Module); err == nil {
+		t.Fatal("ArchivePath accepted a release directory replaced by a symlink")
+	}
+}

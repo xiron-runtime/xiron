@@ -90,20 +90,36 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	}
 	defer pin.Close()
 
-	if info, statErr := os.Lstat(versionPath); statErr == nil {
+	moduleRoot, err := os.OpenRoot(modulePath)
+	if err != nil {
+		return "", false, fmt.Errorf("open Module installation directory: %w", err)
+	}
+	defer moduleRoot.Close()
+
+	if info, statErr := moduleRoot.Lstat(module.Version); statErr == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", false, fmt.Errorf("%w: installed Module destination is unsafe", ErrInvalidLock)
 		}
-		manifest, readErr := readBoundedRegularFileAtRoot(versionPath, LocalManifestFile, maxLocalManifest)
+		installedRoot, openErr := moduleRoot.OpenRoot(module.Version)
+		if openErr != nil {
+			return "", false, fmt.Errorf("open existing Module installation: %w", openErr)
+		}
+		manifest, readErr := readBoundedRegularFileFromRoot(installedRoot, LocalManifestFile, maxLocalManifest)
+		if readErr == nil {
+			sum := sha256.Sum256(manifest)
+			if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
+				readErr = fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
+			}
+		}
+		if readErr == nil {
+			readErr = verifyInstalledArtifactsFromRoot(ctx, installedRoot, moduleID, module)
+		}
+		closeErr := installedRoot.Close()
 		if readErr != nil {
-			return "", false, fmt.Errorf("inspect existing Module installation: %w", readErr)
+			return "", false, fmt.Errorf("verify existing Module installation: %w", readErr)
 		}
-		sum := sha256.Sum256(manifest)
-		if "sha256:"+hex.EncodeToString(sum[:]) != module.Manifest.SHA256 {
-			return "", false, fmt.Errorf("%w: existing installation %s@%s has different manifest bytes", ErrIntegrityConflict, moduleID, module.Version)
-		}
-		if err := verifyInstalledArtifacts(ctx, versionPath, moduleID, module); err != nil {
-			return "", false, fmt.Errorf("verify existing Module installation: %w", err)
+		if closeErr != nil {
+			return "", false, fmt.Errorf("close existing Module installation: %w", closeErr)
 		}
 		return versionPath, true, nil
 	} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -171,8 +187,8 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	if err := publishInstallStage(modulePath, stage, module.Version); err != nil {
-		if info, statErr := os.Lstat(versionPath); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	if err := publishInstallStageAtRoot(moduleRoot, modulePath, stage, module.Version); err != nil {
+		if info, statErr := moduleRoot.Lstat(module.Version); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			return "", false, fmt.Errorf("%w: installation destination appeared concurrently", ErrIntegrityConflict)
 		}
 		return "", false, fmt.Errorf("publish installed Module: %w", err)
@@ -184,15 +200,18 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 // directory handle. This anchors publication to the module directory inode and
 // prevents a replaced path ancestor from redirecting the final rename.
 func publishInstallStage(modulePath, stagePath, version string) error {
-	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
-		return fmt.Errorf("%w: invalid installation version path", ErrInvalidLock)
-	}
 	moduleRoot, err := os.OpenRoot(modulePath)
 	if err != nil {
 		return fmt.Errorf("open Module installation directory: %w", err)
 	}
 	defer moduleRoot.Close()
+	return publishInstallStageAtRoot(moduleRoot, modulePath, stagePath, version)
+}
 
+func publishInstallStageAtRoot(moduleRoot *os.Root, modulePath, stagePath, version string) error {
+	if version == "" || !filepath.IsLocal(version) || filepath.Base(version) != version {
+		return fmt.Errorf("%w: invalid installation version path", ErrInvalidLock)
+	}
 	stageAbs, err := filepath.Abs(stagePath)
 	if err != nil {
 		return err
@@ -297,17 +316,20 @@ func openOrCreateDirectoryAtRoot(parent *os.Root, name string) (*os.Root, error)
 // directory handle. Every path component is inspected without following
 // symlinks, and the final opened file is compared with the inspected inode.
 func readBoundedRegularFileAtRoot(rootPath, relative string, limit int64) ([]byte, error) {
-	raw := filepath.FromSlash(relative)
-	clean := filepath.Clean(raw)
-	if relative == "" || !filepath.IsLocal(raw) || clean != raw || clean == "." || limit < 0 {
-		return nil, fmt.Errorf("%w: invalid bounded file path or limit", ErrInvalidLock)
-	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		return nil, fmt.Errorf("open bounded file root: %w", err)
 	}
 	defer root.Close()
+	return readBoundedRegularFileFromRoot(root, relative, limit)
+}
 
+func readBoundedRegularFileFromRoot(root *os.Root, relative string, limit int64) ([]byte, error) {
+	raw := filepath.FromSlash(relative)
+	clean := filepath.Clean(raw)
+	if relative == "" || !filepath.IsLocal(raw) || clean != raw || clean == "." || limit < 0 {
+		return nil, fmt.Errorf("%w: invalid bounded file path or limit", ErrInvalidLock)
+	}
 	components := strings.Split(clean, string(os.PathSeparator))
 	current := ""
 	var expected os.FileInfo
@@ -363,6 +385,15 @@ func readBoundedRegularFileAtRoot(rootPath, relative string, limit int64) ([]byt
 // directory handle, preventing path traversal outside the installation and
 // detecting replacement of the final file between inspection and open.
 func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (string, error) {
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return "", fmt.Errorf("open artifact root: %w", err)
+	}
+	defer root.Close()
+	return digestArtifactFromRoot(ctx, root, relative)
+}
+
+func digestArtifactFromRoot(ctx context.Context, root *os.Root, relative string) (string, error) {
 	if ctx == nil {
 		return "", errors.New("artifact verification context is nil")
 	}
@@ -374,12 +405,6 @@ func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (strin
 	if relative == "" || !filepath.IsLocal(raw) || clean != raw || clean == "." {
 		return "", fmt.Errorf("%w: artifact path escapes installation root", ErrInvalidLock)
 	}
-	root, err := os.OpenRoot(rootPath)
-	if err != nil {
-		return "", fmt.Errorf("open artifact root: %w", err)
-	}
-	defer root.Close()
-
 	components := strings.Split(clean, string(os.PathSeparator))
 	current := ""
 	var expected os.FileInfo
@@ -450,8 +475,17 @@ func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (strin
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
-	manifestBytes, err := readBoundedRegularFileAtRoot(root, LocalManifestFile, maxLocalManifest)
+func verifyInstalledArtifacts(ctx context.Context, rootPath, moduleID string, module Module) error {
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return verifyInstalledArtifactsFromRoot(ctx, root, moduleID, module)
+}
+
+func verifyInstalledArtifactsFromRoot(ctx context.Context, root *os.Root, moduleID string, module Module) error {
+	manifestBytes, err := readBoundedRegularFileFromRoot(root, LocalManifestFile, maxLocalManifest)
 	if err != nil {
 		return err
 	}
@@ -479,7 +513,7 @@ func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module
 				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
 				return fmt.Errorf("%w: installed Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
-			actual, err := digestArtifactAtRoot(ctx, root, packagedArtifact.Path)
+			actual, err := digestArtifactFromRoot(ctx, root, packagedArtifact.Path)
 			if err != nil {
 				return fmt.Errorf("verify installed Executor artifact %s: %w", target, err)
 			}

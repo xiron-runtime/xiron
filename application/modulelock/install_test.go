@@ -348,3 +348,36 @@ func TestEnsureRealDirectoryCreatesNestedPathThroughRootHandles(t *testing.T) {
 		t.Fatalf("created directory info=%v err=%v", info, err)
 	}
 }
+
+func TestInstallRootHelpersUseOpenedModuleDirectoryForPublication(t *testing.T) {
+	parent := t.TempDir()
+	modulePath := filepath.Join(parent, "module")
+	if err := os.Mkdir(modulePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(modulePath, ".install-stage-test")
+	if err := os.Mkdir(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(modulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	moved := filepath.Join(parent, "original")
+	if err := os.Rename(modulePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(modulePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInstallStageAtRoot(root, modulePath, stage, "1.0.0"); err != nil {
+		t.Fatalf("publish through original directory handle: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(moved, "1.0.0")); err != nil || !info.IsDir() {
+		t.Fatalf("published directory info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(modulePath, "1.0.0")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement path unexpectedly received publication: %v", err)
+	}
+}

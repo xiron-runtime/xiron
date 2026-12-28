@@ -161,11 +161,10 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
 				return "", false, fmt.Errorf("%w: extracted Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
-			artifactPath := filepath.Join(stage, filepath.FromSlash(packagedArtifact.Path))
-			if err := requireRegularFilePath(stage, artifactPath); err != nil {
-				return "", false, fmt.Errorf("inspect packaged Executor artifact %s: %w", target, err)
+			actual, err := digestArtifactAtRoot(ctx, stage, packagedArtifact.Path)
+			if err != nil {
+				return "", false, fmt.Errorf("verify packaged Executor artifact %s: %w", target, err)
 			}
-			actual, err := artifact.DigestFileContext(ctx, artifactPath)
 			if err != nil {
 				return "", false, fmt.Errorf("digest packaged Executor artifact %s: %w", target, err)
 			}
@@ -262,41 +261,95 @@ func ensureDirectoryChain(parent, child string) error {
 	return nil
 }
 
-// requireRegularFilePath rejects symlinks in every component between root and
-// the artifact. Checking only the final path with Lstat is insufficient because
-// an intermediate directory symlink redirects the lookup outside the install.
-func requireRegularFilePath(root, path string) error {
-	relative, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(relative) {
-		return fmt.Errorf("%w: artifact path escapes installation root", ErrInvalidLock)
+// digestArtifactAtRoot verifies and hashes an artifact through an opened
+// os.Root. All component checks and the final open are relative to the same
+// directory handle, preventing path traversal outside the installation and
+// detecting replacement of the final file between inspection and open.
+func digestArtifactAtRoot(ctx context.Context, rootPath, relative string) (string, error) {
+	if ctx == nil {
+		return "", errors.New("artifact verification context is nil")
 	}
-	rootInfo, err := os.Lstat(root)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(filepath.FromSlash(relative))
+	if relative == "" || !filepath.IsLocal(clean) || clean == "." {
+		return "", fmt.Errorf("%w: artifact path escapes installation root", ErrInvalidLock)
+	}
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("open artifact root: %w", err)
 	}
-	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
-		return fmt.Errorf("%w: artifact root is not a real directory", ErrInvalidLock)
-	}
-	components := strings.Split(relative, string(os.PathSeparator))
-	current := root
+	defer root.Close()
+
+	components := strings.Split(clean, string(os.PathSeparator))
+	current := ""
+	var expected os.FileInfo
 	for index, component := range components {
-		current = filepath.Join(current, component)
-		info, err := os.Lstat(current)
-		if err != nil {
-			return err
+		if component == "" || component == "." || component == ".." {
+			return "", fmt.Errorf("%w: invalid artifact path component", ErrInvalidLock)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: artifact path contains symlink %s", ErrInvalidLock, current)
+		if current == "" {
+			current = component
+		} else {
+			current = filepath.Join(current, component)
+		}
+		expected, err = root.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if expected.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: artifact path contains symlink %s", ErrInvalidLock, current)
 		}
 		if index == len(components)-1 {
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("%w: artifact is not a regular file", ErrInvalidLock)
+			if !expected.Mode().IsRegular() {
+				return "", fmt.Errorf("%w: artifact is not a regular file", ErrInvalidLock)
 			}
-		} else if !info.IsDir() {
-			return fmt.Errorf("%w: artifact parent is not a directory: %s", ErrInvalidLock, current)
+		} else if !expected.IsDir() {
+			return "", fmt.Errorf("%w: artifact parent is not a directory: %s", ErrInvalidLock, current)
 		}
 	}
-	return nil
+
+	file, err := root.Open(clean)
+	if err != nil {
+		return "", err
+	}
+	opened, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return "", statErr
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(expected, opened) {
+		_ = file.Close()
+		return "", fmt.Errorf("%w: artifact changed while opening", ErrInvalidLock)
+	}
+
+	hash := sha256.New()
+	buffer := make([]byte, 128*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = file.Close()
+			return "", err
+		}
+		n, readErr := file.Read(buffer)
+		if n > 0 {
+			if _, err := hash.Write(buffer[:n]); err != nil {
+				_ = file.Close()
+				return "", err
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = file.Close()
+			return "", readErr
+		}
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module Module) error {
@@ -329,11 +382,10 @@ func verifyInstalledArtifacts(ctx context.Context, root, moduleID string, module
 				!filepath.IsLocal(filepath.FromSlash(packagedArtifact.Path)) {
 				return fmt.Errorf("%w: installed Executor %s target %s differs from lock", ErrInvalidLock, executorID, target)
 			}
-			path := filepath.Join(root, filepath.FromSlash(packagedArtifact.Path))
-			if err := requireRegularFilePath(root, path); err != nil {
-				return fmt.Errorf("inspect installed Executor artifact %s: %w", target, err)
+			actual, err := digestArtifactAtRoot(ctx, root, packagedArtifact.Path)
+			if err != nil {
+				return fmt.Errorf("verify installed Executor artifact %s: %w", target, err)
 			}
-			actual, err := artifact.DigestFileContext(ctx, path)
 			if err != nil {
 				return err
 			}

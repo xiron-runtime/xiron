@@ -222,3 +222,38 @@ func TestPublishInstallStageRequiresContainedStageAndVersion(t *testing.T) {
 		t.Fatalf("invalid publication created escaped destination: %v", err)
 	}
 }
+
+func TestDigestArtifactAtRootRejectsSymlinkAndTraversal(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("verified executor")
+	if err := os.WriteFile(filepath.Join(root, "bin", "core"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := artifact.DigestBytes(payload)
+	got, err := digestArtifactAtRoot(context.Background(), root, "bin/core")
+	if err != nil || got != want {
+		t.Fatalf("digestArtifactAtRoot = %q, %v; want %q", got, err, want)
+	}
+	if _, err := digestArtifactAtRoot(context.Background(), root, "../outside"); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("traversal error = %v, want ErrInvalidLock", err)
+	}
+	outside := filepath.Join(t.TempDir(), "core")
+	if err := os.WriteFile(outside, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bin", "core")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(root, "bin")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := digestArtifactAtRoot(context.Background(), root, "bin/core"); !errors.Is(err, ErrInvalidLock) {
+		t.Fatalf("symlink error = %v, want ErrInvalidLock", err)
+	}
+}

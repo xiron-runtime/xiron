@@ -36,23 +36,23 @@ func newInstallCommand() *cobra.Command {
 			if cfg.ConfigFile == "" {
 				return fmt.Errorf("Module installation requires an Xiron project; run `xiron init` first")
 			}
-			if len(registryRoots) == 0 {
-				return fmt.Errorf("at least one --registry name=path is required for offline lockfile restoration")
+			registryDefinitions, err := mergeRegistryDefinitions(cfg.Modules.Registries, registryRoots)
+			if err != nil {
+				return err
+			}
+			if len(registryDefinitions) == 0 {
+				return fmt.Errorf("no Module registries configured; add modules.registries to project config or pass --registry name=path")
 			}
 			lockPath = projectLockPath(cfg.ProjectDir, lockPath)
 			lock, err := modulelock.ReadFile(lockPath)
 			if err != nil {
 				return fmt.Errorf("read Module lockfile: %w", err)
 			}
-			registries := make([]*modulelock.LocalRegistry, 0, len(registryRoots))
-			for _, value := range registryRoots {
-				name, root, found := strings.Cut(value, "=")
-				if !found || strings.TrimSpace(name) == "" || strings.TrimSpace(root) == "" {
-					return fmt.Errorf("invalid --registry %q: expected name=path", value)
-				}
-				registry, err := modulelock.NewLocalRegistry(name, config.Expand(strings.TrimSpace(root), cfg.ProjectDir))
+			registries := make([]*modulelock.LocalRegistry, 0, len(registryDefinitions))
+			for _, definition := range registryDefinitions {
+				registry, err := modulelock.NewLocalRegistry(definition.Name, config.Expand(definition.Path, cfg.ProjectDir))
 				if err != nil {
-					return fmt.Errorf("configure Module registry %q: %w", name, err)
+					return fmt.Errorf("configure Module registry %q: %w", definition.Name, err)
 				}
 				registries = append(registries, registry)
 			}
@@ -90,4 +90,40 @@ func projectLockPath(projectRoot, configured string) string {
 		return configured
 	}
 	return filepath.Join(projectRoot, configured)
+}
+
+ 
+// mergeRegistryDefinitions starts with project-configured registries and lets
+// explicit CLI values override a registry with the same name. This keeps the
+// normal install path configuration-driven while retaining an escape hatch
+// for one-off offline restore locations.
+func mergeRegistryDefinitions(configured []config.ModuleRegistry, overrides []string) ([]config.ModuleRegistry, error) {
+	definitions := make([]config.ModuleRegistry, 0, len(configured)+len(overrides))
+	indices := make(map[string]int, len(configured)+len(overrides))
+	for _, item := range configured {
+		name := strings.TrimSpace(item.Name)
+		path := strings.TrimSpace(item.Path)
+		if name == "" || path == "" {
+			return nil, fmt.Errorf("configured Module registry must have a name and path")
+		}
+		if _, exists := indices[name]; exists {
+			return nil, fmt.Errorf("duplicate configured Module registry %q", name)
+		}
+		indices[name] = len(definitions)
+		definitions = append(definitions, config.ModuleRegistry{Name: name, Path: path})
+	}
+	for _, value := range overrides {
+		name, path, found := strings.Cut(value, "=")
+		name, path = strings.TrimSpace(name), strings.TrimSpace(path)
+		if !found || name == "" || path == "" {
+			return nil, fmt.Errorf("invalid --registry %q: expected name=path", value)
+		}
+		if index, exists := indices[name]; exists {
+			definitions[index].Path = path
+			continue
+		}
+		indices[name] = len(definitions)
+		definitions = append(definitions, config.ModuleRegistry{Name: name, Path: path})
+	}
+	return definitions, nil
 }

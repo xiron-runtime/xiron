@@ -185,15 +185,39 @@ func (s *FileCAS) objectPath(hexDigest string) string {
 
 func (s *FileCAS) ensureLayout() error {
 	for _, path := range []string{s.root, filepath.Join(s.root, "sha256"), filepath.Join(s.root, ".locks"), filepath.Join(s.root, ".quarantine")} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
+		if err := ensureRealDirectoryPath(path); err != nil {
+			return fmt.Errorf("validate CAS directory %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// ensureRealDirectoryPath creates a directory tree without traversing symlinks.
+// MkdirAll followed by Lstat of only the leaf is insufficient: an ancestor
+// symlink would be followed before the leaf is inspected.
+func ensureRealDirectoryPath(path string) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	absolute = filepath.Clean(absolute)
+	volume := filepath.VolumeName(absolute)
+	current := volume + string(os.PathSeparator)
+	remaining := strings.TrimPrefix(absolute, current)
+	for _, component := range strings.Split(remaining, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		if err := os.Mkdir(current, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
-		info, err := os.Lstat(path)
+		info, err := os.Lstat(current)
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("%w: CAS directory %s is not a real directory", ErrManifestInvalid, path)
+			return fmt.Errorf("%w: path component %s is not a real directory", ErrManifestInvalid, current)
 		}
 	}
 	return nil

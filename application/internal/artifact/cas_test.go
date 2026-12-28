@@ -244,3 +244,35 @@ func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
 		t.Fatalf("digest replaced object error = %v, want ErrManifestInvalid", err)
 	}
 }
+
+func TestFileCASRejectsSymlinkedAncestorAfterConstruction(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "store-parent")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cas, err := NewFileCAS(filepath.Join(parent, "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(root, "external")
+	if err := os.Mkdir(external, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, parent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	source := filepath.Join(root, "payload")
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cas.EnsureFile(context.Background(), source, ""); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("EnsureFile through symlinked ancestor error = %v, want ErrManifestInvalid", err)
+	}
+	if _, err := os.Stat(filepath.Join(external, "cas")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CAS created directory through symlinked ancestor: %v", err)
+	}
+}

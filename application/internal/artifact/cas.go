@@ -428,23 +428,55 @@ func ensureRealDirectoryPath(path string) error {
 	}
 	absolute = filepath.Clean(absolute)
 	volume := filepath.VolumeName(absolute)
-	current := volume + string(os.PathSeparator)
-	remaining := strings.TrimPrefix(absolute, current)
+	rootPath := volume + string(os.PathSeparator)
+	remaining := strings.TrimPrefix(absolute, rootPath)
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
 	for _, component := range strings.Split(remaining, string(os.PathSeparator)) {
 		if component == "" || component == "." {
 			continue
 		}
-		current = filepath.Join(current, component)
-		if err := os.Mkdir(current, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
+		info, statErr := root.Lstat(component)
+		if errors.Is(statErr, os.ErrNotExist) {
+			if err := root.Mkdir(component, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			info, statErr = root.Lstat(component)
 		}
-		info, err := os.Lstat(current)
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("%w: path component %s is not a real directory", ErrManifestInvalid, component)
+		}
+		next, err := root.OpenRoot(component)
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("%w: path component %s is not a real directory", ErrManifestInvalid, current)
+		opened, err := next.Open(".")
+		if err != nil {
+			_ = next.Close()
+			return err
 		}
+		openedInfo, statErr := opened.Stat()
+		_ = opened.Close()
+		if statErr != nil {
+			_ = next.Close()
+			return statErr
+		}
+		if !openedInfo.IsDir() || !os.SameFile(info, openedInfo) {
+			_ = next.Close()
+			return fmt.Errorf("%w: path component %s changed while opening", ErrManifestInvalid, component)
+		}
+		if err := root.Close(); err != nil {
+			_ = next.Close()
+			return err
+		}
+		root = next
 	}
 	return nil
 }

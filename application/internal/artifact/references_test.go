@@ -273,6 +273,24 @@ func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
 	}
 }
 
+func TestEnsureRealDirectoryPathAnchorsEveryComponent(t *testing.T) {
+	parent := t.TempDir()
+	external := filepath.Join(parent, "external")
+	if err := os.Mkdir(external, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "linked")
+	if err := os.Symlink(external, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := ensureRealDirectoryPath(filepath.Join(link, "nested", "catalog")); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("ensure through symlink error = %v, want ErrManifestInvalid", err)
+	}
+	if _, err := os.Stat(filepath.Join(external, "nested")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory was created through symlink: %v", err)
+	}
+}
+
 func TestReferenceCatalogRejectsSymlinkedAncestor(t *testing.T) {
 	parent := t.TempDir()
 	external := filepath.Join(parent, "external")

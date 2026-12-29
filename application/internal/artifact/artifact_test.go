@@ -1047,10 +1047,10 @@ func TestExtractTarGzAcceptsCompressedArchiveAtExactLimit(t *testing.T) {
 
 func TestArchiveByteLimitReaderEnforcesBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		data string
-		limit int64
-		want string
+		name    string
+		data    string
+		limit   int64
+		want    string
 		wantErr bool
 	}{
 		{name: "below limit", data: "abc", limit: 4, want: "abc"},
@@ -1067,5 +1067,24 @@ func TestArchiveByteLimitReaderEnforcesBoundary(t *testing.T) {
 				t.Fatalf("read error = %v, want limit error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+
+func TestArchiveByteLimitReaderZeroLengthReadDoesNotConsumeInput(t *testing.T) {
+	source := strings.NewReader("payload")
+	reader := &archiveByteLimitReader{reader: source, remaining: 0}
+	if n, err := reader.Read(nil); n != 0 || err != nil {
+		t.Fatalf("zero-length read = (%d, %v), want (0, nil)", n, err)
+	}
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read after zero-length probe: %v", err)
+	}
+	if string(got) != "" {
+		t.Fatalf("reader returned %q after exhausted limit, want no bytes", got)
+	}
+	if remaining, _ := io.ReadAll(source); string(remaining) != "payload" {
+		t.Fatalf("zero-length read consumed source bytes")
 	}
 }

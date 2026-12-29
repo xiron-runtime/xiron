@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -927,20 +928,32 @@ func TestExtractTarGzContextWithLimitsAcceptsNilContext(t *testing.T) {
 func TestExtractTarGzAtRootVerifiesDigestForLargeArchive(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "large-package.tar.gz")
-	payload := string(bytes.Repeat([]byte("module-payload-"), 1<<15))
+	payloadBytes := make([]byte, 256<<10)
+	if _, err := rand.Read(payloadBytes); err != nil {
+		t.Fatal(err)
+	}
+	payload := string(payloadBytes)
 	writeTarGz(t, archive, map[string]string{"pkg/bin/runtime": payload})
 	digest, err := DigestFile(archive)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	destination := filepath.Join(dir, "stage")
-	if err := os.Mkdir(destination, 0o700); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(destination)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer root.Close()
 	if err := ExtractTarGzContextWithLimitsAtRootAndDigest(context.Background(), archive, root, ArchiveLimits{}, digest); err != nil {
 		t.Fatalf("digest-enforced extraction: %v", err)
 	}
 	got, err := root.ReadFile("bin/runtime")
-	if err != nil || string(got) != payload { t.Fatalf("extracted payload length=%d err=%v", len(got), err) }
+	if err != nil || string(got) != payload {
+		t.Fatalf("extracted payload length=%d err=%v", len(got), err)
+	}
 }
 
 func TestExtractTarGzAtRootRejectsDigestMismatchBeforePublish(t *testing.T) {
@@ -955,7 +968,9 @@ func TestExtractTarGzAtRootRejectsDigestMismatchBeforePublish(t *testing.T) {
 	want := "sha256:" + strings.Repeat("0", 64)
 	err = ExtractTarGzContextWithLimitsAtRootAndDigest(context.Background(), archive, root, ArchiveLimits{}, want)
 	if !errors.Is(err, ErrChecksumMismatch) { t.Fatalf("error = %v, want ErrChecksumMismatch", err) }
-	if got, readErr := root.ReadFile("bin/runtime"); readErr != nil || string(got) != "payload" { t.Fatalf("staged bytes = %q, err=%v", got, readErr) }
+	if got, readErr := root.ReadFile("bin/runtime"); readErr != nil || string(got) != "payload" {
+		t.Fatalf("staged bytes = %q, err=%v", got, readErr)
+	}
 }
 func TestExtractTarGzAtRootStaysAnchoredAfterPathReplacement(t *testing.T) {
 	dir := t.TempDir()

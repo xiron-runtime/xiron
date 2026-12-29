@@ -218,7 +218,6 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	return object, false, nil
 }
 
-
 // publishCASObject commits a fully verified staging file only while the
 // operation remains active. Cancellation is checked at the final publication
 // boundary so a cancelled ingestion cannot make a new object visible.

@@ -43,33 +43,14 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	storeInfo, err := os.Lstat(s.root)
+	store, err := openExistingDirectoryRoot(s.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspect CAS root: %w", err)
-	}
-	if storeInfo.Mode()&os.ModeSymlink != 0 || !storeInfo.IsDir() {
-		return nil, fmt.Errorf("%w: CAS root is not a real directory", ErrManifestInvalid)
-	}
-	store, err := os.OpenRoot(s.root)
-	if err != nil {
-		return nil, fmt.Errorf("open CAS root: %w", err)
+		return nil, fmt.Errorf("open CAS root without traversing symlinked ancestors: %w", err)
 	}
 	defer store.Close()
-	storeDir, err := store.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	openedStoreInfo, err := storeDir.Stat()
-	_ = storeDir.Close()
-	if err != nil {
-		return nil, err
-	}
-	if !openedStoreInfo.IsDir() || !os.SameFile(storeInfo, openedStoreInfo) {
-		return nil, fmt.Errorf("%w: CAS root changed while opening", ErrManifestInvalid)
-	}
 	namespaceInfo, err := store.Lstat("sha256")
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
@@ -161,31 +142,63 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	return result, nil
 }
 
-// digestRegularFileContext hashes the enumerated object without following a
-// path that was replaced by a symlink between ReadDir and Open.
-func digestRegularFileContext(ctx context.Context, path string, enumerated os.FileInfo) (string, error) {
-	current, err := os.Lstat(path)
+
+
+// openExistingDirectoryRoot retains an existing directory by walking each
+// component from the volume root. Unlike os.OpenRoot(path), this does not
+// silently traverse a symlink in an ancestor of the CAS root.
+func openExistingDirectoryRoot(path string) (*os.Root, error) {
+	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() || !os.SameFile(enumerated, current) {
-		return "", fmt.Errorf("%w: CAS object changed or is not a regular file", ErrManifestInvalid)
-	}
-	f, err := os.Open(path)
+	absolute = filepath.Clean(absolute)
+	volume := filepath.VolumeName(absolute)
+	rootPath := volume + string(os.PathSeparator)
+	remaining := strings.TrimPrefix(absolute, rootPath)
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return "", err
+	for _, component := range strings.Split(remaining, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		info, err := root.Lstat(component)
+		if err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = root.Close()
+			return nil, fmt.Errorf("%w: CAS root component %q is not a real directory", ErrManifestInvalid, component)
+		}
+		next, err := root.OpenRoot(component)
+		if err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+		f, err := next.Open(".")
+		if err != nil {
+			_ = next.Close()
+			_ = root.Close()
+			return nil, err
+		}
+		opened, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil || !opened.IsDir() || !os.SameFile(info, opened) {
+			_ = next.Close()
+			_ = root.Close()
+			if statErr != nil {
+				return nil, statErr
+			}
+			return nil, fmt.Errorf("%w: CAS root component %q changed while opening", ErrManifestInvalid, component)
+		}
+		if err := root.Close(); err != nil {
+			_ = next.Close()
+			return nil, err
+		}
+		root = next
 	}
-	if !opened.Mode().IsRegular() || !os.SameFile(current, opened) {
-		return "", fmt.Errorf("%w: CAS object changed while opening", ErrManifestInvalid)
-	}
-	h := sha256.New()
-	if _, err := copyWithContext(ctx, h, f); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("sha256:%x", h.Sum(nil)), nil
+	return root, nil
 }

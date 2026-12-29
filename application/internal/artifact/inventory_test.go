@@ -128,3 +128,30 @@ func TestFileCASInventoryReadsLargeNamespacesInBoundedPages(t *testing.T) {
 		}
 	}
 }
+
+
+func TestFileCASInventoryRejectsSymlinkedRootAncestor(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "real-parent")
+	if err := os.Mkdir(realParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	casRoot := filepath.Join(realParent, "cas")
+	if err := os.Mkdir(casRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(casRoot, "sha256"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(realParent, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cas, err := NewFileCAS(filepath.Join(alias, "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cas.Inventory(context.Background()); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("Inventory through symlinked ancestor error = %v, want ErrManifestInvalid", err)
+	}
+}

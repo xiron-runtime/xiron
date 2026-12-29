@@ -313,7 +313,16 @@ func (s *FileCAS) quarantine(object string) error {
 	if err := os.Remove(target); err != nil {
 		return err
 	}
-	return os.Rename(object, target)
+	if err := os.Rename(object, target); err != nil {
+		return err
+	}
+	if err := syncDirectory(filepath.Dir(object)); err != nil {
+		return fmt.Errorf("sync CAS object directory after quarantine: %w", err)
+	}
+	if err := syncDirectory(filepath.Dir(target)); err != nil {
+		return fmt.Errorf("sync CAS quarantine directory: %w", err)
+	}
+	return nil
 }
 
 func canonicalFileDigest(digest string) (string, error) {

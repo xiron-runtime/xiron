@@ -131,10 +131,14 @@ func (c *ReferenceCatalog) Register(ctx context.Context, kind ReferenceKind, own
 	}
 	defer unlock()
 	root, err := c.openRoot()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer root.Close()
 	if existing, err := readObjectReferenceAt(root, key+".json"); err == nil {
-		if existing.Kind == ref.Kind && existing.Owner == ref.Owner && existing.Digest == ref.Digest { return nil }
+		if existing.Kind == ref.Kind && existing.Owner == ref.Owner && existing.Digest == ref.Digest {
+			return nil
+		}
 		return ErrReferenceConflict
 	} else if !errors.Is(err, os.ErrNotExist) { return err }
 	ref.CreatedAt = time.Now().UTC()
@@ -152,13 +156,23 @@ func (c *ReferenceCatalog) Remove(ctx context.Context, kind ReferenceKind, owner
 	}
 	defer unlock()
 	root, err := c.openRoot()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer root.Close()
 	got, err := readObjectReferenceAt(root, key+".json")
-	if errors.Is(err, os.ErrNotExist) { return nil }
-	if err != nil { return err }
-	if got.Kind != want.Kind || got.Owner != want.Owner || got.Digest != want.Digest { return ErrReferenceConflict }
-	if err = root.Remove(key + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) { return err }
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if got.Kind != want.Kind || got.Owner != want.Owner || got.Digest != want.Digest {
+		return ErrReferenceConflict
+	}
+	if err = root.Remove(key + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return syncReferenceRoot(root)
 }
 
@@ -265,10 +279,14 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
 	}
 	root, err := c.openRoot()
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer root.Close()
 	anchoredDir, err := root.Open(".")
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer anchoredDir.Close()
 	const referencePageSize = 256
 	refs := make([]ObjectReference, 0)
@@ -399,12 +417,6 @@ func readObjectReference(path string) (ObjectReference, error) {
 	return ref, nil
 }
 
-func syncReferenceDirectory(path string) error {
-	root, err := os.OpenRoot(path)
-	if err != nil { return err }
-	defer root.Close()
-	return syncReferenceRoot(root)
-}
 
 // InventoryWithReferences combines verified CAS objects with durable references.
 // It fails closed on malformed catalog metadata and never mutates either store.

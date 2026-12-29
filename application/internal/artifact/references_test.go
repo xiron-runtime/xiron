@@ -378,20 +378,45 @@ func TestReadObjectReferenceAtUsesRetainedRoot(t *testing.T) {
 func TestReferenceRootMutationsStayAnchoredAfterPathReplacement(t *testing.T) {
 	parent := t.TempDir()
 	path := filepath.Join(parent, "catalog")
-	if err := os.Mkdir(path, 0o700); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(path)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer root.Close()
-	if err := os.Rename(path, filepath.Join(parent, "catalog-original")); err != nil { t.Fatal(err) }
+	if err := os.Rename(path, filepath.Join(parent, "catalog-original")); err != nil {
+		t.Fatal(err)
+	}
 	attacker := filepath.Join(parent, "attacker")
-	if err := os.Mkdir(attacker, 0o700); err != nil { t.Fatal(err) }
-	if err := os.Symlink(attacker, path); err != nil { t.Skipf("symlinks unavailable: %v", err) }
-	ref := ObjectReference{Kind: ReferenceProjectLock, Owner: "retained", Digest: "sha256:" + strings.Repeat("a", 64), CreatedAt: time.Now().UTC()}
-	if err := writeObjectReferenceAt(root, "retained.json", ref); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(attacker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(attacker, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ref := ObjectReference{
+		Kind: ReferenceProjectLock, Owner: "retained",
+		Digest: "sha256:" + strings.Repeat("a", 64), CreatedAt: time.Now().UTC(),
+	}
+	if err := writeObjectReferenceAt(root, "retained.json", ref); err != nil {
+		t.Fatal(err)
+	}
 	got, err := readObjectReferenceAt(root, "retained.json")
-	if err != nil { t.Fatal(err) }
-	if got.Owner != ref.Owner { t.Fatalf("retained root write produced %+v", got) }
-	if _, err := os.Stat(filepath.Join(attacker, "retained.json")); !errors.Is(err, os.ErrNotExist) { t.Fatalf("mutation escaped retained root: %v", err) }
-	if err := root.Remove("retained.json"); err != nil { t.Fatal(err) }
-	if _, err := readObjectReferenceAt(root, "retained.json"); !errors.Is(err, os.ErrNotExist) { t.Fatalf("retained root removal failed: %v", err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Owner != ref.Owner {
+		t.Fatalf("retained root write produced %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(attacker, "retained.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("mutation escaped retained root: %v", err)
+	}
+	if err := root.Remove("retained.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readObjectReferenceAt(root, "retained.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retained root removal failed: %v", err)
+	}
 }

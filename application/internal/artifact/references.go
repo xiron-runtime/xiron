@@ -164,44 +164,87 @@ func (c *ReferenceCatalog) Remove(ctx context.Context, kind ReferenceKind, owner
 
 func (c *ReferenceCatalog) openRoot() (*os.Root, error) {
 	info, err := os.Lstat(c.root)
-	if err != nil { return nil, err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid) }
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
+	}
 	root, err := os.OpenRoot(c.root)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	f, err := root.Open(".")
-	if err != nil { _ = root.Close(); return nil, err }
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil { _ = root.Close(); return nil, err }
-	if !opened.IsDir() || !os.SameFile(info, opened) { _ = root.Close(); return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid) }
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !opened.IsDir() || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid)
+	}
 	return root, nil
 }
 
 func writeObjectReferenceAt(root *os.Root, name string, ref ObjectReference) error {
-	if root == nil || name == "" || filepath.Base(name) != name || name == "." || name == ".." { return fmt.Errorf("%w: invalid reference entry name %q", ErrManifestInvalid, name) }
+	if root == nil || name == "" || filepath.Base(name) != name || name == "." || name == ".." {
+		return fmt.Errorf("%w: invalid reference entry name %q", ErrManifestInvalid, name)
+	}
 	data, err := json.Marshal(ref)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	var nonce [16]byte
-	if _, err = rand.Read(nonce[:]); err != nil { return err }
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return err
+	}
 	stage := ".reference-stage-" + hex.EncodeToString(nonce[:])
 	f, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	cleanup := true
-	defer func() { if cleanup { _ = root.Remove(stage) } }()
-	if _, err = f.Write(append(data, '\n')); err != nil { _ = f.Close(); return err }
-	if err = f.Sync(); err != nil { _ = f.Close(); return err }
-	if err = f.Close(); err != nil { return err }
-	if err = root.Rename(stage, name); err != nil { return err }
+	defer func() {
+		if cleanup {
+			_ = root.Remove(stage)
+		}
+	}()
+	if _, err = f.Write(append(data, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = root.Rename(stage, name); err != nil {
+		return err
+	}
 	cleanup = false
 	return syncReferenceRoot(root)
 }
 
 func syncReferenceRoot(root *os.Root) error {
-	if runtime.GOOS == "windows" { return nil }
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := root.Open(".")
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer d.Close()
-	if err = d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) { return err }
+	if err = d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+		return err
+	}
 	return nil
 }
 

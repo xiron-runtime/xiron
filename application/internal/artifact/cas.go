@@ -124,7 +124,7 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	hash := sha256.New()
 	var sourceBytes int64
 	if maxBytes > 0 {
-		sourceBytes, err = copyWithContext(ctx, hash, io.LimitReader(input, maxBytes+1))
+		sourceBytes, err = copyWithContext(ctx, hash, casSourceReaderWithLimit(input, maxBytes))
 		if err == nil && sourceBytes > maxBytes {
 			err = fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
 		}
@@ -183,7 +183,7 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	}
 	var stagedBytes int64
 	if maxBytes > 0 {
-		stagedBytes, err = copyWithContext(ctx, stage, io.LimitReader(input, maxBytes+1))
+		stagedBytes, err = copyWithContext(ctx, stage, casSourceReaderWithLimit(input, maxBytes))
 		if err == nil && stagedBytes > maxBytes {
 			err = fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
 		}
@@ -216,6 +216,15 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 		return "", false, fmt.Errorf("publish CAS object %s: %w", digest, err)
 	}
 	return object, false, nil
+}
+
+// casSourceReaderWithLimit adds a one-byte overflow probe without overflowing
+// the int64 limit when callers request the largest representable file size.
+func casSourceReaderWithLimit(source io.Reader, maxBytes int64) io.Reader {
+	if maxBytes == int64(^uint64(0)>>1) {
+		return source
+	}
+	return io.LimitReader(source, maxBytes+1)
 }
 
 func (s *FileCAS) objectPath(hexDigest string) string {

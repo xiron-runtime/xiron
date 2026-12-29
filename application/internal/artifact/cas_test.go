@@ -301,3 +301,27 @@ func TestFileCASEnforcesSourceSizeLimitBeforePublication(t *testing.T) {
 		t.Fatalf("size-rejected source published %d CAS objects", len(entries))
 	}
 }
+
+
+func TestFileCASEnforceMaximumInt64SizeLimit(t *testing.T) {
+	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "payload")
+	payload := []byte("valid bounded payload")
+	if err := os.WriteFile(source, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, reused, err := cas.EnsureFileWithLimit(context.Background(), source, "", int64(^uint64(0)>>1))
+	if err != nil {
+		t.Fatalf("EnsureFileWithLimit at MaxInt64: %v", err)
+	}
+	if reused {
+		t.Fatal("first publication unexpectedly reported reuse")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("published payload = %q, err=%v", got, err)
+	}
+}

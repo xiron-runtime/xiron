@@ -70,26 +70,38 @@ func WriteTarGz(dst string, files []ArchiveFile) error {
 }
 
 
- // openArchiveDirectoryRoot validates and retains the output directory so
- // archive publication cannot be redirected by replacing a path ancestor.
+// openArchiveDirectoryRoot validates and retains the output directory so
+// archive publication cannot be redirected by replacing a path ancestor.
 func openArchiveDirectoryRoot(dir string) (*os.Root, error) {
 	if err := ensureRealDirectoryPath(dir); err != nil {
 		return nil, err
 	}
 	absolute, err := filepath.Abs(dir)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(absolute)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return nil, fmt.Errorf("%w: archive output directory is not a real directory", ErrManifestInvalid)
 	}
 	root, err := os.OpenRoot(absolute)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	f, err := root.Open(".")
-	if err != nil { _ = root.Close(); return nil, err }
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil { _ = root.Close(); return nil, err }
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
 	if !opened.IsDir() || !os.SameFile(info, opened) {
 		_ = root.Close()
 		return nil, fmt.Errorf("%w: archive output directory changed while opening", ErrManifestInvalid)
@@ -104,15 +116,33 @@ func writeArchiveAtomicallyAt(root *os.Root, name string, write func(*os.File) e
 		return fmt.Errorf("%w: invalid archive output name %q", ErrManifestInvalid, name)
 	}
 	stageName, err := newCASStageName()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	f, err := root.OpenFile(stageName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	published := false
-	defer func() { if !published { _ = root.Remove(stageName) } }()
-	if err := write(f); err != nil { _ = f.Close(); return err }
-	if err := f.Sync(); err != nil { _ = f.Close(); return fmt.Errorf("sync staged archive output: %w", err) }
-	if err := f.Close(); err != nil { return err }
-	if err := root.Rename(stageName, name); err != nil { return err }
+	defer func() {
+		if !published {
+			_ = root.Remove(stageName)
+		}
+	}()
+	if err := write(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync staged archive output: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := root.Rename(stageName, name); err != nil {
+		return err
+	}
 	published = true
 	if err := syncRootDirectory(root, "."); err != nil {
 		return fmt.Errorf("sync archive output directory after publishing %s: %w", name, err)

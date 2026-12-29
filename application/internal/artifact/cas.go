@@ -215,6 +215,9 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	if err := os.Rename(stagePath, object); err != nil {
 		return "", false, fmt.Errorf("publish CAS object %s: %w", digest, err)
 	}
+	if err := syncDirectory(filepath.Dir(object)); err != nil {
+		return "", false, fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
+	}
 	return object, false, nil
 }
 

@@ -221,7 +221,7 @@ func WriteSHA256SUMS(dst string, archiveDigest string) error {
 	}
 	defer root.Close()
 	return writeArchiveAtomicallyAt(root, "SHA256SUMS", func(f *os.File) error {
-		if _, err := fmt.Fprintf(f, "%s  %s\\n", hex, archiveName); err != nil {
+		if _, err := fmt.Fprintf(f, "%s  %s\n", hex, archiveName); err != nil {
 			return fmt.Errorf("write SHA256SUMS: %w", err)
 		}
 		return nil

@@ -334,3 +334,24 @@ func TestLocalRegistryArchivePathRejectsSymlinkedReleaseDirectory(t *testing.T) 
 		t.Fatal("ArchivePath accepted a release directory replaced by a symlink")
 	}
 }
+
+func TestLocalRegistryBoundsReleaseEnumeration(t *testing.T) {
+	root := t.TempDir()
+	moduleRoot := filepath.Join(root, "@acme", "app")
+	if err := os.MkdirAll(moduleRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= maxLocalReleases; i++ {
+		version := fmt.Sprintf("1.%d.0", i)
+		if err := os.Mkdir(filepath.Join(moduleRoot, version), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Candidates(context.Background(), "@acme/app"); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
+	}
+}

@@ -20,6 +20,7 @@ const (
 	LocalArchiveSuffix = ".xiron-module.tar.gz"
 	maxLocalManifest   = 4 << 20
 	maxLocalArchive    = 2 << 30
+	maxLocalReleases   = maxResolverCandidates
 )
 
 func localArchiveFile(moduleName string) string {
@@ -193,16 +194,16 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	if err != nil {
 		return nil, err
 	}
-	entries, err := directory.ReadDir(-1)
+	entries, err := directory.ReadDir(maxLocalReleases + 1)
 	closeErr := directory.Close()
-	if err != nil {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	if err != nil {
-		return nil, err
+	if len(entries) > maxLocalReleases {
+		return nil, fmt.Errorf("%w: local Module %s has more than %d release directories", ErrResolutionLimit, id, maxLocalReleases)
 	}
 	var candidates []Candidate
 	for _, entry := range entries {

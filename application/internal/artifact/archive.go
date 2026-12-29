@@ -303,7 +303,7 @@ type archiveByteLimitReader struct {
 func (r *archiveByteLimitReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
-	}	
+	}
 	if r.remaining > 0 {
 		if int64(len(p)) > r.remaining {
 			p = p[:int(r.remaining)]

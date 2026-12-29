@@ -1070,7 +1070,6 @@ func TestArchiveByteLimitReaderEnforcesBoundary(t *testing.T) {
 	}
 }
 
-
 func TestArchiveByteLimitReaderZeroLengthReadDoesNotConsumeInput(t *testing.T) {
 	source := strings.NewReader("payload")
 	reader := &archiveByteLimitReader{reader: source, remaining: 0}

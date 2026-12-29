@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	installMaxEntries   = 10000
+	installMaxEntries      = 10000
 	installMaxArchiveBytes = 2 << 30
-	installMaxBytes     = 2 << 30
-	installMaxFileBytes = 512 << 20
+	installMaxBytes        = 2 << 30
+	installMaxFileBytes    = 512 << 20
 )
 
 // InstallOptions controls lockfile-first installation of one exact locked Module.

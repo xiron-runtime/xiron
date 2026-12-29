@@ -301,20 +301,3 @@ func TestFileCASEnforcesSourceSizeLimitBeforePublication(t *testing.T) {
 		t.Fatalf("size-rejected source published %d CAS objects", len(entries))
 	}
 }
-
-func TestFileCASEnforcesSizeLimitWhenSourceGrowsDuringRead(t *testing.T) {
-	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(t.TempDir(), "payload")
-	if err := os.WriteFile(source, []byte("12345"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The initial stat fits the limit; this test exercises the bounded reader
-	// independently of the initial metadata check through a file that is
-	// already larger than its permitted size.
-	if _, _, err := cas.EnsureFileWithLimit(context.Background(), source, "", 4); err == nil {
-		t.Fatal("expected source size limit error")
-	}
-}

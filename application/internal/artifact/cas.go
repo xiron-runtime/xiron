@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"io"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -78,7 +79,18 @@ func (s *FileCAS) Lookup(ctx context.Context, digest string) (string, bool, erro
 // atomically publishes it under its content digest. A verified existing object
 // is returned without copying. Per-digest OS locks make concurrent writers
 // converge on one complete object across processes.
-func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string) (path string, reused bool, err error) {
+func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string) (string, bool, error) {
+	return s.EnsureFileWithLimit(ctx, source, expectedDigest, 0)
+}
+
+// EnsureFileWithLimit is EnsureFile with an optional maximum source size.
+// A zero limit preserves the unrestricted generic CAS behavior. The limit is
+// enforced against the opened file and again while hashing and staging, so a
+// concurrent in-place growth cannot bypass the ingestion ceiling.
+func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDigest string, maxBytes int64) (path string, reused bool, err error) {
+	if maxBytes < 0 {
+		return "", false, errors.New("CAS source size limit cannot be negative")
+	}
 	if ctx == nil {
 		return "", false, errors.New("artifact CAS context is nil")
 	}
@@ -106,8 +118,20 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 	if !openedInfo.Mode().IsRegular() || !os.SameFile(sourceInfo, openedInfo) {
 		return "", false, fmt.Errorf("%w: CAS source changed while opening", ErrManifestInvalid)
 	}
+	if maxBytes > 0 && openedInfo.Size() > maxBytes {
+		return "", false, fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
+	}
 	hash := sha256.New()
-	if _, err := copyWithContext(ctx, hash, input); err != nil {
+	var sourceBytes int64
+	if maxBytes > 0 {
+		sourceBytes, err = copyWithContext(ctx, hash, io.LimitReader(input, maxBytes+1))
+		if err == nil && sourceBytes > maxBytes {
+			err = fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
+		}
+	} else {
+		sourceBytes, err = copyWithContext(ctx, hash, input)
+	}
+	if err != nil {
 		return "", false, fmt.Errorf("hash CAS source: %w", err)
 	}
 	digest := "sha256:" + hex.EncodeToString(hash.Sum(nil))
@@ -157,7 +181,19 @@ func (s *FileCAS) EnsureFile(ctx context.Context, source, expectedDigest string)
 		_ = stage.Close()
 		return "", false, err
 	}
-	_, copyErr := copyWithContext(ctx, stage, input)
+	var stagedBytes int64
+	if maxBytes > 0 {
+		stagedBytes, err = copyWithContext(ctx, stage, io.LimitReader(input, maxBytes+1))
+		if err == nil && stagedBytes > maxBytes {
+			err = fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
+		}
+	} else {
+		stagedBytes, err = copyWithContext(ctx, stage, input)
+	}
+	copyErr := err
+	if copyErr == nil && stagedBytes != sourceBytes {
+		copyErr = fmt.Errorf("%w: CAS source length changed while staging", ErrChecksumMismatch)
+	}
 	if copyErr != nil {
 		_ = stage.Close()
 		return "", false, copyErr

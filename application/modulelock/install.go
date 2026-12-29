@@ -19,6 +19,7 @@ import (
 
 const (
 	installMaxEntries   = 10000
+	installMaxArchiveBytes = 2 << 30
 	installMaxBytes     = 2 << 30
 	installMaxFileBytes = 512 << 20
 )
@@ -58,7 +59,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	if err != nil {
 		return "", false, err
 	}
-	object, reused, err := cas.EnsureFile(ctx, options.ArchivePath, module.Archive.SHA256)
+	object, reused, err := cas.EnsureFileWithLimit(ctx, options.ArchivePath, module.Archive.SHA256, installMaxArchiveBytes)
 	if err != nil {
 		return "", false, fmt.Errorf("verify and cache Module archive: %w", err)
 	}

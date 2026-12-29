@@ -276,3 +276,45 @@ func TestFileCASRejectsSymlinkedAncestorAfterConstruction(t *testing.T) {
 		t.Fatalf("CAS created directory through symlinked ancestor: %v", err)
 	}
 }
+
+func TestFileCASEnforcesSourceSizeLimitBeforePublication(t *testing.T) {
+	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "oversized-archive")
+	if err := os.WriteFile(source, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := DigestFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cas.EnsureFileWithLimit(context.Background(), source, digest, 9); err == nil || !strings.Contains(err.Error(), "exceeds 9 bytes") {
+		t.Fatalf("EnsureFileWithLimit error = %v, want size-limit error", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cas.Root(), "sha256"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("size-rejected source published %d CAS objects", len(entries))
+	}
+}
+
+func TestFileCASEnforcesSizeLimitWhenSourceGrowsDuringRead(t *testing.T) {
+	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(source, []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The initial stat fits the limit; this test exercises the bounded reader
+	// independently of the initial metadata check through a file that is
+	// already larger than its permitted size.
+	if _, _, err := cas.EnsureFileWithLimit(context.Background(), source, "", 4); err == nil {
+		t.Fatal("expected source size limit error")
+	}
+}

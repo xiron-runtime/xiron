@@ -273,6 +273,50 @@ func TestReadObjectReferenceRejectsReplacedPath(t *testing.T) {
 	}
 }
 
+func TestReferenceCatalogRejectsSymlinkedAncestor(t *testing.T) {
+	parent := t.TempDir()
+	external := filepath.Join(parent, "external")
+	if err := os.Mkdir(external, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(parent, "linked-parent")
+	if err := os.Symlink(external, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	catalog, err := NewReferenceCatalog(filepath.Join(link, "catalog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = catalog.Register(context.Background(), ReferenceProjectLock, "project", "sha256:"+stringsOf('a', 64))
+	if !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("Register through symlinked ancestor error = %v, want ErrManifestInvalid", err)
+	}
+	if _, err := os.Stat(filepath.Join(external, "catalog")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("catalog created through symlinked ancestor: %v", err)
+	}
+}
+
+func TestReferenceCatalogRejectsUnknownAndTrailingJSON(t *testing.T) {
+	for name, data := range map[string]string{
+		"unknown-field":  `{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('a', 64) + `","created_at":"2026-01-01T00:00:00Z","unexpected":true}`,
+		"multiple-values": `{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('a', 64) + `","created_at":"2026-01-01T00:00:00Z"} {}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			catalog, err := NewReferenceCatalog(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "entry.json"), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := catalog.List(context.Background()); !errors.Is(err, ErrManifestInvalid) {
+				t.Fatalf("List error = %v, want ErrManifestInvalid", err)
+			}
+		})
+	}
+}
+
 func TestReadObjectReferenceRejectsOversizedMetadata(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oversized.json")
 	data := make([]byte, maxReferenceMetadataBytes+1)

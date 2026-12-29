@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -103,15 +104,8 @@ func (c *ReferenceCatalog) lock(ctx context.Context) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := os.MkdirAll(c.root, 0700); err != nil {
+	if err := ensureRealDirectoryPath(c.root); err != nil {
 		return nil, err
-	}
-	info, err := os.Lstat(c.root)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
 	}
 	l, err := runtimepin.Acquire(ctx, filepath.Join(c.root, ".catalog.lock"), runtimepin.Exclusive)
 	if err != nil {
@@ -370,8 +364,26 @@ func readObjectReferenceAt(root *os.Root, name string) (ObjectReference, error) 
 	if len(data) > maxReferenceMetadataBytes {
 		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
 	}
-	if err = json.Unmarshal(data, &ref); err != nil {
+	ref, err = decodeObjectReference(data)
+	if err != nil {
+		return ObjectReference{}, err
+	}
+	return ref, nil
+}
+
+func decodeObjectReference(data []byte) (ObjectReference, error) {
+	var ref ObjectReference
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&ref); err != nil {
 		return ref, fmt.Errorf("%w: invalid reference metadata: %v", ErrManifestInvalid, err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return ref, fmt.Errorf("%w: reference metadata contains multiple JSON values", ErrManifestInvalid)
+		}
+		return ref, fmt.Errorf("%w: invalid trailing reference metadata: %v", ErrManifestInvalid, err)
 	}
 	if ref.CreatedAt.IsZero() {
 		return ref, fmt.Errorf("%w: reference creation time is required", ErrManifestInvalid)
@@ -410,11 +422,9 @@ func readObjectReference(path string) (ObjectReference, error) {
 	if len(data) > maxReferenceMetadataBytes {
 		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
 	}
-	if err = json.Unmarshal(data, &ref); err != nil {
-		return ref, fmt.Errorf("%w: invalid reference metadata: %v", ErrManifestInvalid, err)
-	}
-	if ref.CreatedAt.IsZero() {
-		return ref, fmt.Errorf("%w: reference creation time is required", ErrManifestInvalid)
+	ref, err = decodeObjectReference(data)
+	if err != nil {
+		return ObjectReference{}, err
 	}
 	return ref, nil
 }

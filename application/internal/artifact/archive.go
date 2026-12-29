@@ -180,7 +180,7 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 		return err
 	}
 	hasher := sha256.New()
-	counter := &countingWriter{writer: hasher}
+	counter := &archiveHashWriter{writer: hasher}
 	raw := bufio.NewReader(io.TeeReader(f, counter))
 	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: raw})
 	if err != nil {
@@ -286,12 +286,12 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	return nil
 }
 
-type countingWriter struct {
+type archiveHashWriter struct {
 	writer io.Writer
 	count  int64
 }
 
-func (w *countingWriter) Write(p []byte) (int, error) {
+func (w *archiveHashWriter) Write(p []byte) (int, error) {
 	n, err := w.writer.Write(p)
 	w.count += int64(n)
 	return n, err

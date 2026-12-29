@@ -298,7 +298,7 @@ func TestReferenceCatalogRejectsSymlinkedAncestor(t *testing.T) {
 
 func TestReferenceCatalogRejectsUnknownAndTrailingJSON(t *testing.T) {
 	for name, data := range map[string]string{
-		"unknown-field":  `{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('a', 64) + `","created_at":"2026-01-01T00:00:00Z","unexpected":true}`,
+		"unknown-field":   `{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('a', 64) + `","created_at":"2026-01-01T00:00:00Z","unexpected":true}`,
 		"multiple-values": `{"kind":"project-lock","owner":"x","digest":"sha256:` + stringsOf('a', 64) + `","created_at":"2026-01-01T00:00:00Z"} {}`,
 	} {
 		t.Run(name, func(t *testing.T) {

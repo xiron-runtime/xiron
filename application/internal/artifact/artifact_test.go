@@ -961,13 +961,19 @@ func TestExtractTarGzAtRootRejectsDigestMismatchBeforePublish(t *testing.T) {
 	archive := filepath.Join(dir, "package.tar.gz")
 	writeTarGz(t, archive, map[string]string{"pkg/bin/runtime": "payload"})
 	destination := filepath.Join(dir, "stage")
-	if err := os.Mkdir(destination, 0o700); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(destination)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer root.Close()
 	want := "sha256:" + strings.Repeat("0", 64)
 	err = ExtractTarGzContextWithLimitsAtRootAndDigest(context.Background(), archive, root, ArchiveLimits{}, want)
-	if !errors.Is(err, ErrChecksumMismatch) { t.Fatalf("error = %v, want ErrChecksumMismatch", err) }
+	if !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("error = %v, want ErrChecksumMismatch", err)
+	}
 	if got, readErr := root.ReadFile("bin/runtime"); readErr != nil || string(got) != "payload" {
 		t.Fatalf("staged bytes = %q, err=%v", got, readErr)
 	}

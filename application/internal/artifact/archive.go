@@ -288,7 +288,7 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 
 type countingWriter struct {
 	writer io.Writer
-	count int64
+	count  int64
 }
 
 func (w *countingWriter) Write(p []byte) (int, error) {

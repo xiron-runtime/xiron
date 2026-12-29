@@ -1112,3 +1112,22 @@ func TestExtractTarGzRejectsSymlinkedArchiveAncestor(t *testing.T) {
 		t.Fatalf("destination was created after rejecting unsafe archive source: %v", err)
 	}
 }
+
+
+func TestDigestFileRejectsSymlinkedAncestor(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "payload"), []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := DigestFile(filepath.Join(alias, "payload")); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("DigestFile through symlinked ancestor error = %v, want ErrManifestInvalid", err)
+	}
+}

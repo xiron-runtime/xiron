@@ -33,9 +33,11 @@ func DigestFileContext(ctx context.Context, path string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	f, err := os.Open(path)
+	// Resolve every path component without following symlinks, then retain
+	// the opened descriptor for the complete digest operation.
+	f, _, err := openRegularSource(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("open artifact for digest: %w", err)
 	}
 	defer f.Close()
 

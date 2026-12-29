@@ -302,7 +302,6 @@ func TestFileCASEnforcesSourceSizeLimitBeforePublication(t *testing.T) {
 	}
 }
 
-
 func TestFileCASEnforceMaximumInt64SizeLimit(t *testing.T) {
 	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
 	if err != nil {

@@ -17,10 +17,11 @@ var (
 )
 
 const (
-	maxResolverModules      = 4096
+	maxResolverModules      = maxLockModules
 	maxResolverCandidates   = 1024
 	maxResolverDependencies = 1024
 	maxResolverSearchStates = 100000
+	maxResolverRequirements = maxLockDependencyEdges
 )
 
 // CandidateProvider returns immutable release metadata for one Module ID.
@@ -219,6 +220,10 @@ func (r *Resolver) search(
 		for dependency, constraint := range candidate.Module.Dependencies {
 			nextConstraints[dependency] = append(nextConstraints[dependency], Requirement{Version: constraint})
 		}
+		if requirementCount(nextConstraints) > maxResolverRequirements {
+			lastErr = fmt.Errorf("%w: dependency requirement count exceeds %d", ErrResolutionLimit, maxResolverRequirements)
+			continue
+		}
 		if hasCandidateCycle(nextSelected) {
 			lastErr = ErrDependencyCycle
 			continue
@@ -239,6 +244,14 @@ func (r *Resolver) search(
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("%w: %s", ErrNoCandidate, nextID)
+}
+
+func requirementCount(constraints map[string][]Requirement) int {
+	count := 0
+	for _, requirements := range constraints {
+		count += len(requirements)
+	}
+	return count
 }
 
 func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error) {

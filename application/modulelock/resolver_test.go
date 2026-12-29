@@ -240,3 +240,27 @@ func TestResolverBoundsCandidateDependencyFanout(t *testing.T) {
 		t.Fatalf("Resolve error = %v, want ErrResolutionLimit", err)
 	}
 }
+
+func TestResolverBoundsAggregateRequirements(t *testing.T) {
+	const parents = 65
+	const fanout = 1024
+	catalog := candidateCatalog{}
+	roots := make(map[string]Requirement, parents)
+	for i := 0; i < parents; i++ {
+		parentID := fmt.Sprintf("@acme/parent-%02d", i)
+		roots[parentID] = Requirement{Version: "1.0.0"}
+		dependencies := make(map[string]string, fanout)
+		for j := 0; j < fanout; j++ {
+			dependencies[fmt.Sprintf("@acme/shared-%04d", j)] = "1.0.0"
+		}
+		catalog[parentID] = []Candidate{candidate("1.0.0", "1.0.0", parentID, dependencies)}
+	}
+	for j := 0; j < fanout; j++ {
+		id := fmt.Sprintf("@acme/shared-%04d", j)
+		catalog[id] = []Candidate{candidate("1.0.0", "1.0.0", id, map[string]string{})}
+	}
+	_, err := (&Resolver{Provider: catalog}).Resolve(context.Background(), roots, nil)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit", err)
+	}
+}

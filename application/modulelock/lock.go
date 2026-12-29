@@ -26,10 +26,13 @@ const (
 	APIVersion   = "xiron/module-lock/v1"
 	LockVersion  = 1
 	maxLockBytes = 16 << 20
+	maxLockModules = 4096
+	maxLockDependencyEdges = 65536
 )
 
 var (
 	ErrInvalidLock       = errors.New("invalid Module lock")
+	ErrLockLimit         = errors.New("Module lock resource limit exceeded")
 	ErrDependencyCycle   = errors.New("Module dependency cycle")
 	ErrIntegrityConflict = errors.New("Module version has conflicting artifact identity")
 
@@ -111,6 +114,16 @@ func (l Lock) Validate() error {
 	}
 	if l.Modules == nil {
 		return fmt.Errorf("%w: modules must be an object", ErrInvalidLock)
+	}
+	if len(l.Modules) > maxLockModules {
+		return fmt.Errorf("%w: lock contains %d Modules; maximum is %d", ErrLockLimit, len(l.Modules), maxLockModules)
+	}
+	dependencyEdges := 0
+	for _, module := range l.Modules {
+		dependencyEdges += len(module.Dependencies)
+		if dependencyEdges > maxLockDependencyEdges {
+			return fmt.Errorf("%w: lock contains more than %d dependency edges", ErrLockLimit, maxLockDependencyEdges)
+		}
 	}
 
 	for id, module := range l.Modules {

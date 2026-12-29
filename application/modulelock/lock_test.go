@@ -2,6 +2,7 @@ package modulelock
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -236,5 +237,29 @@ func TestValidateRejectsMissingRequestedConstraint(t *testing.T) {
 	lock.Modules["@acme/leaf"] = module
 	if err := lock.Validate(); err == nil {
 		t.Fatal("lock entry without requested constraint was accepted")
+	}
+}
+
+func TestValidateBoundsAggregateDependencyEdges(t *testing.T) {
+	lock := New()
+	const parents = maxLockModules - 17
+	shared := make([]string, 17)
+	for i := range shared {
+		shared[i] = fmt.Sprintf("@acme/shared-%02d", i)
+		lock.Modules[shared[i]] = sampleModule("1.0.0", "1.0.0")
+	}
+	for i := 0; i < parents; i++ {
+		module := sampleModule("1.0.0", "1.0.0")
+		module.Dependencies = make(map[string]string, len(shared))
+		for _, id := range shared {
+			module.Dependencies[id] = "1.0.0"
+		}
+		lock.Modules[fmt.Sprintf("@acme/parent-%04d", i)] = module
+	}
+	if len(lock.Modules) != maxLockModules {
+		t.Fatalf("constructed %d Modules, want %d", len(lock.Modules), maxLockModules)
+	}
+	if err := lock.Validate(); !errors.Is(err, ErrLockLimit) {
+		t.Fatalf("Validate error = %v, want ErrLockLimit", err)
 	}
 }

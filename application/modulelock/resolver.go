@@ -12,13 +12,13 @@ import (
 )
 
 var (
-	ErrNoCandidate = errors.New("no Module version satisfies all constraints")
+	ErrNoCandidate     = errors.New("no Module version satisfies all constraints")
 	ErrResolutionLimit = errors.New("Module resolution resource limit exceeded")
 )
 
 const (
-	maxResolverModules = 4096
-	maxResolverCandidates = 1024
+	maxResolverModules      = 4096
+	maxResolverCandidates   = 1024
 	maxResolverDependencies = 1024
 	maxResolverSearchStates = 100000
 )

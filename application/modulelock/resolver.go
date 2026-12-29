@@ -11,7 +11,17 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
-var ErrNoCandidate = errors.New("no Module version satisfies all constraints")
+var (
+	ErrNoCandidate = errors.New("no Module version satisfies all constraints")
+	ErrResolutionLimit = errors.New("Module resolution resource limit exceeded")
+)
+
+const (
+	maxResolverModules = 4096
+	maxResolverCandidates = 1024
+	maxResolverDependencies = 1024
+	maxResolverSearchStates = 100000
+)
 
 // CandidateProvider returns immutable release metadata for one Module ID.
 // Implementations may use a Registry or a verified local catalog.
@@ -54,6 +64,9 @@ func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, pr
 	if len(roots) == 0 {
 		return Lock{}, errors.New("at least one explicit Module requirement is required")
 	}
+	if len(roots) > maxResolverModules {
+		return Lock{}, fmt.Errorf("%w: root Module count %d exceeds %d", ErrResolutionLimit, len(roots), maxResolverModules)
+	}
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))
 	for id, requirement := range roots {
@@ -76,7 +89,8 @@ func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, pr
 	sort.Strings(ids)
 
 	cache := make(map[string][]Candidate)
-	resolved, err := r.search(ctx, constraints, map[string]Candidate{}, cache)
+	budget := maxResolverSearchStates
+	resolved, err := r.search(ctx, constraints, map[string]Candidate{}, cache, &budget)
 	if err != nil {
 		return Lock{}, err
 	}
@@ -132,9 +146,17 @@ func (r *Resolver) search(
 	constraints map[string][]Requirement,
 	selected map[string]Candidate,
 	cache map[string][]Candidate,
+	budget *int,
 ) (map[string]Candidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if budget == nil || *budget <= 0 {
+		return nil, fmt.Errorf("%w: search state limit %d reached", ErrResolutionLimit, maxResolverSearchStates)
+	}
+	*budget--
+	if len(constraints) > maxResolverModules {
+		return nil, fmt.Errorf("%w: dependency graph exceeds %d Modules", ErrResolutionLimit, maxResolverModules)
 	}
 	for id, candidate := range selected {
 		if !matchesRequirements(candidate, constraints[id]) {
@@ -160,6 +182,9 @@ func (r *Resolver) search(
 		candidates, err = r.Provider.Candidates(ctx, nextID)
 		if err != nil {
 			return nil, fmt.Errorf("list candidates for %s: %w", nextID, err)
+		}
+		if len(candidates) > maxResolverCandidates {
+			return nil, fmt.Errorf("%w: %s has %d candidates; maximum is %d", ErrResolutionLimit, nextID, len(candidates), maxResolverCandidates)
 		}
 		candidates, err = normalizeCandidates(nextID, candidates)
 		if err != nil {
@@ -187,6 +212,10 @@ func (r *Resolver) search(
 		nextSelected := cloneSelected(selected)
 		nextSelected[nextID] = candidate
 		nextConstraints := cloneConstraints(constraints)
+		if len(candidate.Module.Dependencies) > maxResolverDependencies {
+			lastErr = fmt.Errorf("%w: %s@%s declares %d dependencies; maximum is %d", ErrResolutionLimit, nextID, candidate.Module.Version, len(candidate.Module.Dependencies), maxResolverDependencies)
+			continue
+		}
 		for dependency, constraint := range candidate.Module.Dependencies {
 			nextConstraints[dependency] = append(nextConstraints[dependency], Requirement{Version: constraint})
 		}
@@ -194,7 +223,7 @@ func (r *Resolver) search(
 			lastErr = ErrDependencyCycle
 			continue
 		}
-		resolved, err := r.search(ctx, nextConstraints, nextSelected, cache)
+		resolved, err := r.search(ctx, nextConstraints, nextSelected, cache, budget)
 		if err == nil {
 			return resolved, nil
 		}

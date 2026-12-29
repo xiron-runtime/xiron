@@ -196,3 +196,30 @@ func TestResolverUsesSourcePriorityAndPreservesExplicitOverride(t *testing.T) {
 		t.Fatalf("source override selected %q, want mirror-z", got)
 	}
 }
+
+func TestResolverBoundsProviderCandidateSets(t *testing.T) {
+	candidates := make([]Candidate, maxResolverCandidates+1)
+	for i := range candidates {
+		candidates[i] = candidate("1.0.0", "1.0.0", "mirror", map[string]string{})
+	}
+	_, err := (&Resolver{Provider: candidateCatalog{"@acme/app": candidates}}).Resolve(
+		context.Background(),
+		map[string]Requirement{"@acme/app": {Version: "1.0.0"}},
+		nil,
+	)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit", err)
+	}
+}
+
+func TestResolverBoundsRootAndDependencyGraphSizes(t *testing.T) {
+	roots := make(map[string]Requirement, maxResolverModules+1)
+	for i := 0; i <= maxResolverModules; i++ {
+		id := fmt.Sprintf("@acme/module-%04d", i)
+		roots[id] = Requirement{Version: "1.0.0"}
+	}
+	_, err := (&Resolver{Provider: candidateCatalog{}}).Resolve(context.Background(), roots, nil)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("oversized root graph error = %v, want ErrResolutionLimit", err)
+	}
+}

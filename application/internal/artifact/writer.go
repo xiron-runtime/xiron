@@ -166,7 +166,6 @@ func writeArchive(tmp *os.File, entries []ArchiveFile) error {
 	return gz.Close()
 }
 
-
 // openArchiveSource opens a regular source file without traversing symlinked
 // ancestors. Every directory transition is made through a retained os.Root.
 func openArchiveSource(path string) (*os.File, os.FileInfo, error) {

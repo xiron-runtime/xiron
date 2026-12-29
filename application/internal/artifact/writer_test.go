@@ -278,13 +278,21 @@ func TestWriteSHA256SUMSUsesRootedAtomicPublication(t *testing.T) {
 func TestWriteTarGzRejectsSymlinkedSourceAncestor(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
-	if err := os.Mkdir(real, 0o700); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	source := filepath.Join(real, "payload")
-	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	alias := filepath.Join(base, "alias")
-	if err := os.Symlink(real, alias); err != nil { t.Skipf("symlink unavailable: %v", err) }
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
 	err := WriteTarGz(filepath.Join(base, "archive.tar.gz"), []ArchiveFile{{Name: "payload", Path: filepath.Join(alias, "payload")}})
-	if !errors.Is(err, ErrManifestInvalid) { t.Fatalf("error = %v, want ErrManifestInvalid", err) }
+	if !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("error = %v, want ErrManifestInvalid", err)
+	}
 	if _, err := os.Lstat(filepath.Join(base, "archive.tar.gz")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("archive published despite unsafe source: %v", err)
 	}

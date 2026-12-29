@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1041,5 +1042,30 @@ func TestExtractTarGzAcceptsCompressedArchiveAtExactLimit(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dst, "file")); err != nil || string(got) != "payload" {
 		t.Fatalf("extracted file = %q, err=%v", got, err)
+	}
+}
+
+func TestArchiveByteLimitReaderEnforcesBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		limit int64
+		want string
+		wantErr bool
+	}{
+		{name: "below limit", data: "abc", limit: 4, want: "abc"},
+		{name: "exact limit", data: "abcd", limit: 4, want: "abcd"},
+		{name: "above limit", data: "abcde", limit: 4, want: "abcd", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &archiveByteLimitReader{reader: strings.NewReader(tc.data), remaining: tc.limit}
+			got, err := io.ReadAll(reader)
+			if string(got) != tc.want {
+				t.Fatalf("read = %q, want %q", got, tc.want)
+			}
+			if tc.wantErr != errors.Is(err, ErrArchiveLimitExceeded) {
+				t.Fatalf("read error = %v, want limit error %v", err, tc.wantErr)
+			}
+		})
 	}
 }

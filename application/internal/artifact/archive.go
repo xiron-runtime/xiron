@@ -28,12 +28,12 @@ var (
 // should derive values from their approved resource policy rather than relying
 // on package-controlled metadata.
 type ArchiveLimits struct {
-	MaxEntries    int
+	MaxEntries      int
 	MaxArchiveBytes int64
-	MaxTotalBytes int64
-	MaxFileBytes  int64
-	MaxPathBytes  int
-	MaxPathDepth  int
+	MaxTotalBytes   int64
+	MaxFileBytes    int64
+	MaxPathBytes    int
+	MaxPathDepth    int
 }
 
 func (l ArchiveLimits) validate() error {
@@ -182,7 +182,11 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	}
 	hasher := sha256.New()
 	counter := &archiveHashWriter{writer: hasher}
-	raw := bufio.NewReader(io.TeeReader(f, counter))
+	var compressed io.Reader = f
+	if limits.MaxArchiveBytes > 0 {
+		compressed = &archiveByteLimitReader{reader: f, remaining: limits.MaxArchiveBytes}
+	}
+	raw := bufio.NewReader(io.TeeReader(compressed, counter))
 	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: raw})
 	if err != nil {
 		return err
@@ -291,6 +295,31 @@ type archiveHashWriter struct {
 	writer io.Writer
 	count  int64
 }
+type archiveByteLimitReader struct {
+	reader    io.Reader
+	remaining int64
+}
+
+func (r *archiveByteLimitReader) Read(p []byte) (int, error) {
+	if r.remaining > 0 {
+		if int64(len(p)) > r.remaining {
+			p = p[:int(r.remaining)]
+		}
+		n, err := r.reader.Read(p)
+		r.remaining -= int64(n)
+		return n, err
+	}
+	// Probe one byte only after the configured ceiling is consumed. This
+	// distinguishes an archive exactly at the limit from one that grew after
+	// preflight, without allowing unbounded additional input to be consumed.
+	var probe [1]byte
+	n, err := r.reader.Read(probe[:])
+	if n > 0 {
+		return 0, fmt.Errorf("%w: compressed archive exceeds configured byte limit", ErrArchiveLimitExceeded)
+	}
+	return 0, err
+}
+
 
 func (w *archiveHashWriter) Write(p []byte) (int, error) {
 	n, err := w.writer.Write(p)

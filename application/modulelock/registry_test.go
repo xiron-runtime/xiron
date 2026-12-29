@@ -3,6 +3,7 @@ package modulelock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -178,5 +179,34 @@ func TestRegistrySetFreezesSourceNameAndValidatesModuleID(t *testing.T) {
 	}
 	if source.calls != 1 {
 		t.Fatalf("source calls = %d, want only valid query", source.calls)
+	}
+}
+
+func TestRegistrySetBoundsAggregateCandidates(t *testing.T) {
+	items := make([]Candidate, maxResolverCandidates+1)
+	for i := range items {
+		items[i] = candidate("1.0.0", "1.0.0", "mirror", map[string]string{})
+	}
+	set, err := NewRegistrySet(&testCandidateSource{name: "oversized", items: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.Candidates(context.Background(), "@acme/app"); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
+	}
+}
+
+func TestRegistrySetBoundsConfiguredSourceCount(t *testing.T) {
+	set, err := NewRegistrySet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxRegistrySources; i++ {
+		if err := set.Add(&testCandidateSource{name: fmt.Sprintf("registry-%02d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := set.Add(&testCandidateSource{name: "overflow"}); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Add error = %v, want ErrResolutionLimit", err)
 	}
 }

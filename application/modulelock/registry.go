@@ -12,6 +12,8 @@ import (
 // the requested Module. It is the only source error that RegistrySet ignores.
 var ErrRegistryNotFound = errors.New("Module not found in registry")
 
+const maxRegistrySources = 64
+
 // CandidateSource is one configured Module registry. Name must be stable and
 // unique within a RegistrySet; candidates must contain immutable release data.
 type CandidateSource interface {
@@ -66,6 +68,9 @@ func (r *RegistrySet) Add(source CandidateSource) error {
 	if _, exists := r.names[name]; exists {
 		return fmt.Errorf("Module registry source %q is already configured", name)
 	}
+	if len(r.sources) >= maxRegistrySources {
+		return fmt.Errorf("%w: configured registry count exceeds %d", ErrResolutionLimit, maxRegistrySources)
+	}
 	r.names[name] = struct{}{}
 	r.sources = append(r.sources, registryEntry{name: name, source: source})
 	return nil
@@ -118,6 +123,9 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 				continue
 			}
 			return nil, fmt.Errorf("query Module registry %s for %s: %w", entry.name, id, err)
+		}
+		if len(found) > maxResolverCandidates-len(candidates) {
+			return nil, fmt.Errorf("%w: registry aggregation exceeds %d candidates for %s", ErrResolutionLimit, maxResolverCandidates, id)
 		}
 		for _, candidate := range found {
 			candidate.Priority = priority

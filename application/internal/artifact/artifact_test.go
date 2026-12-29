@@ -1008,3 +1008,38 @@ func TestExtractTarGzAtRootStaysAnchoredAfterPathReplacement(t *testing.T) {
 		t.Fatalf("replacement stage received extracted payload: %v", err)
 	}
 }
+
+func TestExtractTarGzRejectsCompressedArchiveAboveLimitBeforeDestinationCreation(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "bounded.tar.gz")
+	writeTarGz(t, archive, map[string]string{"pkg/file": "payload"})
+	info, err := os.Stat(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "out")
+	err = ExtractTarGzContextWithLimits(context.Background(), archive, dst, ArchiveLimits{MaxArchiveBytes: info.Size() - 1})
+	if !errors.Is(err, ErrArchiveLimitExceeded) {
+		t.Fatalf("extraction error = %v, want ErrArchiveLimitExceeded", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination was created before compressed-size rejection: %v", err)
+	}
+}
+
+func TestExtractTarGzAcceptsCompressedArchiveAtExactLimit(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "exact-limit.tar.gz")
+	writeTarGz(t, archive, map[string]string{"pkg/file": "payload"})
+	info, err := os.Stat(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "out")
+	if err := ExtractTarGzContextWithLimits(context.Background(), archive, dst, ArchiveLimits{MaxArchiveBytes: info.Size()}); err != nil {
+		t.Fatalf("archive at exact compressed-size limit rejected: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "file")); err != nil || string(got) != "payload" {
+		t.Fatalf("extracted file = %q, err=%v", got, err)
+	}
+}

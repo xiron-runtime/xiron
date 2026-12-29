@@ -29,6 +29,7 @@ var (
 // on package-controlled metadata.
 type ArchiveLimits struct {
 	MaxEntries    int
+	MaxArchiveBytes int64
 	MaxTotalBytes int64
 	MaxFileBytes  int64
 	MaxPathBytes  int
@@ -36,7 +37,7 @@ type ArchiveLimits struct {
 }
 
 func (l ArchiveLimits) validate() error {
-	if l.MaxEntries < 0 || l.MaxTotalBytes < 0 || l.MaxFileBytes < 0 || l.MaxPathBytes < 0 || l.MaxPathDepth < 0 {
+	if l.MaxEntries < 0 || l.MaxArchiveBytes < 0 || l.MaxTotalBytes < 0 || l.MaxFileBytes < 0 || l.MaxPathBytes < 0 || l.MaxPathDepth < 0 {
 		return fmt.Errorf("%w: archive limits cannot be negative", ErrArchiveLimitExceeded)
 	}
 	return nil
@@ -336,6 +337,18 @@ func newTarReader(ctx context.Context, f *os.File) (*tar.Reader, *gzip.Reader, e
 }
 
 func inspectArchive(ctx context.Context, f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, string, error) {
+	if limits.MaxArchiveBytes > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, "", fmt.Errorf("stat compressed archive: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, "", fmt.Errorf("%w: compressed archive is not a regular file", ErrManifestInvalid)
+		}
+		if info.Size() > limits.MaxArchiveBytes {
+			return nil, "", fmt.Errorf("%w: compressed archive is %d bytes (limit %d)", ErrArchiveLimitExceeded, info.Size(), limits.MaxArchiveBytes)
+		}
+	}
 	tr, gz, err := newTarReader(ctx, f)
 	if err != nil {
 		return nil, "", err

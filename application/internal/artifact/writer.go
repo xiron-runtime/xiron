@@ -186,7 +186,7 @@ func openArchiveSource(path string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	for _, component := range components[:len(components)-1] {
 		if component == "" || component == "." {
 			continue

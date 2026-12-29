@@ -209,12 +209,17 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
 		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
 	}
-	dir, err := os.Open(c.root)
+	root, err := os.OpenRoot(c.root)
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
-	openedInfo, err := dir.Stat()
+	defer root.Close()
+	anchoredDir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer anchoredDir.Close()
+	openedInfo, err := anchoredDir.Stat()
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +232,7 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		entries, readErr := dir.ReadDir(referencePageSize)
+		entries, readErr := anchoredDir.ReadDir(referencePageSize)
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return nil, readErr
 		}
@@ -238,7 +243,7 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
 			}
-			ref, err := readObjectReference(filepath.Join(c.root, e.Name()))
+			ref, err := readObjectReferenceAt(root, e.Name())
 			if err != nil {
 				return nil, err
 			}
@@ -265,6 +270,50 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 		return refs[i].Owner < refs[j].Owner
 	})
 	return refs, nil
+}
+
+
+func readObjectReferenceAt(root *os.Root, name string) (ObjectReference, error) {
+	var ref ObjectReference
+	if root == nil || name == "" || filepath.Base(name) != name || name == "." || name == ".." {
+		return ref, fmt.Errorf("%w: invalid reference entry name %q", ErrManifestInvalid, name)
+	}
+	info, err := root.Lstat(name)
+	if err != nil {
+		return ref, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return ref, fmt.Errorf("%w: reference is not a regular file", ErrManifestInvalid)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return ref, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return ref, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return ref, fmt.Errorf("%w: reference changed while opening", ErrManifestInvalid)
+	}
+	if opened.Size() > int64(maxReferenceMetadataBytes) {
+		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxReferenceMetadataBytes)+1))
+	if err != nil {
+		return ref, err
+	}
+	if len(data) > maxReferenceMetadataBytes {
+		return ref, fmt.Errorf("%w: reference metadata exceeds %d bytes", ErrManifestInvalid, maxReferenceMetadataBytes)
+	}
+	if err = json.Unmarshal(data, &ref); err != nil {
+		return ref, fmt.Errorf("%w: invalid reference metadata: %v", ErrManifestInvalid, err)
+	}
+	if ref.CreatedAt.IsZero() {
+		return ref, fmt.Errorf("%w: reference creation time is required", ErrManifestInvalid)
+	}
+	return ref, nil
 }
 
 func readObjectReference(path string) (ObjectReference, error) {

@@ -318,3 +318,58 @@ func TestReferenceCatalogListReadsLargeCatalogInPages(t *testing.T) {
 		}
 	}
 }
+
+func TestReadObjectReferenceAtUsesRetainedRoot(t *testing.T) {
+	parent := t.TempDir()
+	rootPath := filepath.Join(parent, "catalog")
+	if err := os.Mkdir(rootPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := ObjectReference{
+		Kind: ReferenceProjectLock, Owner: "project-a",
+		Digest: "sha256:" + strings.Repeat("a", 64), CreatedAt: time.Now().UTC(),
+	}
+	data, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "entry.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	moved := filepath.Join(parent, "catalog-original")
+	if err := os.Rename(rootPath, moved); err != nil {
+		t.Fatal(err)
+	}
+	attacker := filepath.Join(parent, "attacker")
+	if err := os.Mkdir(attacker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hostile := ObjectReference{
+		Kind: ReferenceProjectLock, Owner: "attacker",
+		Digest: "sha256:" + strings.Repeat("b", 64), CreatedAt: time.Now().UTC(),
+	}
+	hostileData, err := json.Marshal(hostile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attacker, "entry.json"), hostileData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(attacker, rootPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	got, err := readObjectReferenceAt(root, "entry.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Owner != original.Owner || got.Digest != original.Digest {
+		t.Fatalf("read reference = %+v, want retained-root reference %+v", got, original)
+	}
+}

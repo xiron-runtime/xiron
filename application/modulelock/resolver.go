@@ -154,7 +154,7 @@ func (r *Resolver) search(
 	if budget == nil || *budget <= 0 {
 		return nil, fmt.Errorf("%w: search state limit %d reached", ErrResolutionLimit, maxResolverSearchStates)
 	}
-	*budget--
+	*budget = *budget - 1
 	if len(constraints) > maxResolverModules {
 		return nil, fmt.Errorf("%w: dependency graph exceeds %d Modules", ErrResolutionLimit, maxResolverModules)
 	}
@@ -259,6 +259,9 @@ func normalizeCandidates(id string, candidates []Candidate) ([]Candidate, error)
 			!validDigest(module.Archive.SHA256) || !validDigest(module.Manifest.SHA256) ||
 			module.Dependencies == nil || module.Executors == nil || len(module.Executors) == 0 {
 			return nil, fmt.Errorf("%w: incomplete candidate metadata for %s@%s", ErrInvalidLock, id, module.Version)
+		}
+		if len(module.Dependencies) > maxResolverDependencies {
+			return nil, fmt.Errorf("%w: %s@%s declares %d dependencies; maximum is %d", ErrResolutionLimit, id, module.Version, len(module.Dependencies), maxResolverDependencies)
 		}
 		for dependency, constraint := range module.Dependencies {
 			if err := ValidateID(dependency); err != nil {

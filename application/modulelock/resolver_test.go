@@ -223,3 +223,20 @@ func TestResolverBoundsRootAndDependencyGraphSizes(t *testing.T) {
 		t.Fatalf("oversized root graph error = %v, want ErrResolutionLimit", err)
 	}
 }
+
+func TestResolverBoundsCandidateDependencyFanout(t *testing.T) {
+	dependencies := make(map[string]string, maxResolverDependencies+1)
+	for i := 0; i <= maxResolverDependencies; i++ {
+		dependencies[fmt.Sprintf("@acme/dependency-%04d", i)] = "1.0.0"
+	}
+	_, err := (&Resolver{Provider: candidateCatalog{
+		"@acme/app": {candidate("1.0.0", "1.0.0", "mirror", dependencies)},
+	}}).Resolve(
+		context.Background(),
+		map[string]Requirement{"@acme/app": {Version: "1.0.0"}},
+		nil,
+	)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit", err)
+	}
+}

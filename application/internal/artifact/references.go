@@ -140,7 +140,9 @@ func (c *ReferenceCatalog) Register(ctx context.Context, kind ReferenceKind, own
 			return nil
 		}
 		return ErrReferenceConflict
-	} else if !errors.Is(err, os.ErrNotExist) { return err }
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	ref.CreatedAt = time.Now().UTC()
 	return writeObjectReferenceAt(root, key+".json", ref)
 }
@@ -416,7 +418,6 @@ func readObjectReference(path string) (ObjectReference, error) {
 	}
 	return ref, nil
 }
-
 
 // InventoryWithReferences combines verified CAS objects with durable references.
 // It fails closed on malformed catalog metadata and never mutates either store.

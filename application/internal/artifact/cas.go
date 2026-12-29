@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -48,8 +49,13 @@ func (s *FileCAS) Lookup(ctx context.Context, digest string) (string, bool, erro
 		return "", false, err
 	}
 	defer unlock()
-	object := s.objectPath(hexDigest)
-	info, err := os.Lstat(object)
+	root, err := s.openStoreRoot()
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Close()
+	objectName := filepath.ToSlash(filepath.Join("sha256", hexDigest))
+	info, err := root.Lstat(objectName)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
@@ -57,22 +63,22 @@ func (s *FileCAS) Lookup(ctx context.Context, digest string) (string, bool, erro
 		return "", false, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		if err := s.quarantine(object); err != nil {
+		if err := s.quarantineAt(root, objectName); err != nil {
 			return "", false, fmt.Errorf("quarantine unsafe artifact object: %w", err)
 		}
 		return "", false, fmt.Errorf("%w: CAS object %s was not a regular file", ErrChecksumMismatch, digest)
 	}
-	actual, err := digestRegularFileContext(ctx, object, info)
+	actual, err := digestRootFileContext(ctx, root, objectName, info)
 	if err != nil {
 		return "", false, fmt.Errorf("verify CAS object %s: %w", digest, err)
 	}
 	if actual != "sha256:"+hexDigest {
-		if err := s.quarantine(object); err != nil {
+		if err := s.quarantineAt(root, objectName); err != nil {
 			return "", false, fmt.Errorf("quarantine corrupt artifact object: %w", err)
 		}
 		return "", false, fmt.Errorf("%w: CAS object %s hashes to %s", ErrChecksumMismatch, digest, actual)
 	}
-	return object, true, nil
+	return s.objectPath(hexDigest), true, nil
 }
 
 // EnsureFile verifies source against expectedDigest (when supplied), then
@@ -150,15 +156,21 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 		return "", false, err
 	}
 	defer unlock()
+	root, err := s.openStoreRoot()
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Close()
 	object := s.objectPath(hexDigest)
-	if info, statErr := os.Lstat(object); statErr == nil {
+	objectName := filepath.ToSlash(filepath.Join("sha256", hexDigest))
+	if info, statErr := root.Lstat(objectName); statErr == nil {
 		if info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
-			actual, hashErr := digestRegularFileContext(ctx, object, info)
+			actual, hashErr := digestRootFileContext(ctx, root, objectName, info)
 			if hashErr == nil && actual == digest {
 				return object, true, nil
 			}
 		}
-		if err := s.quarantine(object); err != nil {
+		if err := s.quarantineAt(root, objectName); err != nil {
 			return "", false, fmt.Errorf("quarantine invalid artifact object: %w", err)
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
@@ -167,12 +179,16 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	if _, err := input.Seek(0, 0); err != nil {
 		return "", false, fmt.Errorf("rewind verified CAS source: %w", err)
 	}
-	stage, err := os.CreateTemp(filepath.Dir(object), ".stage-*")
+	stageName, err := newCASStageName()
 	if err != nil {
 		return "", false, err
 	}
-	stagePath := stage.Name()
-	defer os.Remove(stagePath)
+	stageRelative := filepath.ToSlash(filepath.Join("sha256", stageName))
+	stage, err := root.OpenFile(stageRelative, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", false, err
+	}
+	defer root.Remove(stageRelative)
 	mode := os.FileMode(0o644)
 	if openedInfo.Mode().Perm()&0o111 != 0 {
 		mode = 0o755
@@ -205,14 +221,14 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	if err := stage.Close(); err != nil {
 		return "", false, err
 	}
-	stagedDigest, err := DigestFileContext(ctx, stagePath)
+	stagedDigest, err := digestRootFileContext(ctx, root, stageRelative, nil)
 	if err != nil {
 		return "", false, err
 	}
 	if stagedDigest != digest {
 		return "", false, fmt.Errorf("%w: staged CAS object hashes to %s, source was %s", ErrChecksumMismatch, stagedDigest, digest)
 	}
-	if err := publishCASObject(ctx, stagePath, object, digest); err != nil {
+	if err := publishCASObjectAt(ctx, root, stageRelative, objectName, digest); err != nil {
 		return "", false, err
 	}
 	return object, false, nil
@@ -230,6 +246,165 @@ func publishCASObject(ctx context.Context, stagePath, object, digest string) err
 	}
 	if err := syncDirectory(filepath.Dir(object)); err != nil {
 		return fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
+	}
+	return nil
+}
+
+func publishCASObjectAt(ctx context.Context, root *os.Root, stageName, objectName, digest string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := root.Rename(stageName, objectName); err != nil {
+		return fmt.Errorf("publish CAS object %s: %w", digest, err)
+	}
+	if err := syncRootDirectory(root, "sha256"); err != nil {
+		return fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
+	}
+	return nil
+}
+
+func (s *FileCAS) openStoreRoot() (*os.Root, error) {
+	info, err := os.Lstat(s.root)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: CAS root is not a real directory", ErrManifestInvalid)
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return nil, err
+	}
+	f, err := root.Open(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !opened.IsDir() || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%w: CAS root changed while opening", ErrManifestInvalid)
+	}
+	for _, name := range []string{"sha256", ".quarantine"} {
+		if err := verifyRootDirectory(root, name); err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+	}
+	return root, nil
+}
+
+func verifyRootDirectory(root *os.Root, name string) error {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: CAS directory %s is not a real directory", ErrManifestInvalid, name)
+	}
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	f, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !opened.IsDir() || !os.SameFile(info, opened) {
+		return fmt.Errorf("%w: CAS directory %s changed while opening", ErrManifestInvalid, name)
+	}
+	return nil
+}
+
+func digestRootFileContext(ctx context.Context, root *os.Root, name string, enumerated os.FileInfo) (string, error) {
+	info := enumerated
+	var err error
+	if info == nil {
+		info, err = root.Lstat(name)
+		if err != nil {
+			return "", err
+		}
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: CAS object is not a regular file", ErrManifestInvalid)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "", fmt.Errorf("%w: CAS object changed while opening", ErrManifestInvalid)
+	}
+	h := sha256.New()
+	if _, err := copyWithContext(ctx, h, f); err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func newCASStageName() (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return ".stage-" + hex.EncodeToString(nonce[:]), nil
+}
+
+func (s *FileCAS) quarantineAt(root *os.Root, objectName string) error {
+	info, err := root.Lstat(objectName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("%w: refusing to quarantine a directory at an object path", ErrManifestInvalid)
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	target := filepath.ToSlash(filepath.Join(".quarantine", "corrupt-"+hex.EncodeToString(nonce[:])))
+	if err := root.Rename(objectName, target); err != nil {
+		return err
+	}
+	if err := syncRootDirectory(root, "sha256"); err != nil {
+		return fmt.Errorf("sync CAS object directory after quarantine: %w", err)
+	}
+	if err := syncRootDirectory(root, ".quarantine"); err != nil {
+		return fmt.Errorf("sync CAS quarantine directory: %w", err)
+	}
+	return nil
+}
+
+func syncRootDirectory(root *os.Root, name string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+		return err
 	}
 	return nil
 }

@@ -345,3 +345,64 @@ func TestPublishCASObjectHonorsCancellationAtCommitBoundary(t *testing.T) {
 		t.Fatalf("cancelled operation published object: stat error = %v", err)
 	}
 }
+
+func TestFileCASOperationsStayAnchoredAfterRootReplacement(t *testing.T) {
+	parent := t.TempDir()
+	storePath := filepath.Join(parent, "cas")
+	cas, err := NewFileCAS(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cas.ensureLayout(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := cas.openStoreRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Rename(storePath, filepath.Join(parent, "cas-original")); err != nil {
+		t.Fatal(err)
+	}
+	attacker := filepath.Join(parent, "attacker")
+	if err := os.Mkdir(attacker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(attacker, storePath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	payload := []byte("anchored object publication")
+	digest := DigestBytes(payload)
+	hexDigest := strings.TrimPrefix(digest, "sha256:")
+	stageName, err := newCASStageName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageRelative := filepath.ToSlash(filepath.Join("sha256", stageName))
+	f, err := root.OpenFile(stageRelative, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(payload); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	objectName := filepath.ToSlash(filepath.Join("sha256", hexDigest))
+	if err := publishCASObjectAt(context.Background(), root, stageRelative, objectName, digest); err != nil {
+		t.Fatal(err)
+	}
+	got, err := digestRootFileContext(context.Background(), root, objectName, nil)
+	if err != nil || got != digest {
+		t.Fatalf("retained-root object digest = %q, err=%v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(attacker, "sha256", hexDigest)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("publication escaped retained CAS root: %v", err)
+	}
+}

@@ -355,3 +355,14 @@ func TestLocalRegistryBoundsReleaseEnumeration(t *testing.T) {
 		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
 	}
 }
+
+func TestLocalRegistryBoundsAggregateArchiveVerification(t *testing.T) {
+	root := t.TempDir()
+	writeLocalModule(t, root, "@acme/app", "1.0.0")
+	writeLocalModule(t, root, "@acme/app", "1.1.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil { t.Fatal(err) }
+	if _, err := registry.candidatesWithArchiveBudget(context.Background(), "@acme/app", 1); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
+	}
+}

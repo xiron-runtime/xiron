@@ -1113,7 +1113,6 @@ func TestExtractTarGzRejectsSymlinkedArchiveAncestor(t *testing.T) {
 	}
 }
 
-
 func TestDigestFileRejectsSymlinkedAncestor(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")

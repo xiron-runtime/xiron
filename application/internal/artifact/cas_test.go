@@ -221,7 +221,7 @@ func TestFileCASRejectsWrongDigestAndSymlinkSource(t *testing.T) {
 	}
 }
 
-func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
+func TestOpenRegularSourceRejectsReplacedPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "object")
 	target := filepath.Join(t.TempDir(), "external")
@@ -231,8 +231,7 @@ func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
 	if err := os.WriteFile(target, []byte("external secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := os.Lstat(path)
-	if err != nil {
+	if _, err := os.Lstat(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -241,8 +240,11 @@ func TestDigestRegularFileContextRejectsReplacedPath(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := digestRegularFileContext(context.Background(), path, observed); !errors.Is(err, ErrManifestInvalid) {
-		t.Fatalf("digest replaced object error = %v, want ErrManifestInvalid", err)
+	if file, _, err := openRegularSource(path); !errors.Is(err, ErrManifestInvalid) {
+		if file != nil {
+			_ = file.Close()
+		}
+		t.Fatalf("open replaced object error = %v, want ErrManifestInvalid", err)
 	}
 }
 

@@ -53,27 +53,49 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if storeInfo.Mode()&os.ModeSymlink != 0 || !storeInfo.IsDir() {
 		return nil, fmt.Errorf("%w: CAS root is not a real directory", ErrManifestInvalid)
 	}
-	root := filepath.Join(s.root, "sha256")
-	rootInfo, err := os.Lstat(root)
+	store, err := os.OpenRoot(s.root)
+	if err != nil {
+		return nil, fmt.Errorf("open CAS root: %w", err)
+	}
+	defer store.Close()
+	storeDir, err := store.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	openedStoreInfo, err := storeDir.Stat()
+	_ = storeDir.Close()
+	if err != nil {
+		return nil, err
+	}
+	if !openedStoreInfo.IsDir() || !os.SameFile(storeInfo, openedStoreInfo) {
+		return nil, fmt.Errorf("%w: CAS root changed while opening", ErrManifestInvalid)
+	}
+	namespaceInfo, err := store.Lstat("sha256")
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("inspect CAS object namespace: %w", err)
 	}
-	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+	if namespaceInfo.Mode()&os.ModeSymlink != 0 || !namespaceInfo.IsDir() {
 		return nil, fmt.Errorf("%w: CAS object namespace is not a real directory", ErrManifestInvalid)
 	}
-	namespace, err := os.Open(root)
+	namespaceRoot, err := store.OpenRoot("sha256")
 	if err != nil {
 		return nil, fmt.Errorf("open CAS object namespace: %w", err)
 	}
-	defer namespace.Close()
-	openedRootInfo, err := namespace.Stat()
+	defer namespaceRoot.Close()
+	namespaceDir, err := namespaceRoot.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("stat CAS object namespace: %w", err)
+		return nil, err
 	}
-	if !openedRootInfo.IsDir() || !os.SameFile(rootInfo, openedRootInfo) {
+	openedNamespaceInfo, err := namespaceDir.Stat()
+	if err != nil {
+		_ = namespaceDir.Close()
+		return nil, err
+	}
+	if !openedNamespaceInfo.IsDir() || !os.SameFile(namespaceInfo, openedNamespaceInfo) {
+		_ = namespaceDir.Close()
 		return nil, fmt.Errorf("%w: CAS object namespace changed while opening", ErrManifestInvalid)
 	}
 
@@ -81,21 +103,24 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	result := make([]ObjectInfo, 0)
 	for {
 		if err := ctx.Err(); err != nil {
+			_ = namespaceDir.Close()
 			return nil, err
 		}
-		entries, readErr := namespace.ReadDir(inventoryPageSize)
+		entries, readErr := namespaceDir.ReadDir(inventoryPageSize)
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			_ = namespaceDir.Close()
 			return nil, fmt.Errorf("read CAS object namespace: %w", readErr)
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
+				_ = namespaceDir.Close()
 				return nil, err
 			}
 			name := entry.Name()
 			if strings.HasPrefix(name, ".stage-") {
 				continue
 			}
-			path := filepath.Join(root, name)
+			path := filepath.Join(s.root, "sha256", name)
 			info := ObjectInfo{Path: path, State: ObjectUnsafe}
 			if len(name) == 64 {
 				if _, digestErr := canonicalFileDigest(name); digestErr == nil {
@@ -105,14 +130,14 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 			if info.Digest == "" {
 				info.Reason = "entry name is not a canonical SHA-256 digest"
 			} else {
-				fileInfo, statErr := entry.Info()
+				fileInfo, statErr := namespaceRoot.Lstat(name)
 				if statErr != nil {
 					info.Reason = statErr.Error()
 				} else if fileInfo.Mode()&os.ModeSymlink != 0 || !fileInfo.Mode().IsRegular() {
 					info.Reason = "object is not a regular file"
 				} else {
 					info.Size = fileInfo.Size()
-					actual, hashErr := digestRegularFileContext(ctx, path, fileInfo)
+					actual, hashErr := digestRootFileContext(ctx, namespaceRoot, name, fileInfo)
 					if hashErr != nil {
 						info.Reason = hashErr.Error()
 					} else if actual != info.Digest {
@@ -128,6 +153,9 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 		if errors.Is(readErr, io.EOF) || len(entries) == 0 {
 			break
 		}
+	}
+	if err := namespaceDir.Close(); err != nil {
+		return nil, err
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
 	return result, nil

@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -176,9 +177,11 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	if _, err := f.Seek(0, io.SeekStart); err != nil { return err }
 	hasher := sha256.New()
 	counter := &countingWriter{writer: hasher}
-	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: io.TeeReader(f, counter)})
+	raw := bufio.NewReader(io.TeeReader(f, counter))
+	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: raw})
 	if err != nil { return err }
 	defer gz.Close()
+	gz.Multistream(false)
 	tr := tar.NewReader(gz)
 
 	var extractedBytes int64
@@ -249,6 +252,7 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 		return fmt.Errorf("finish archive extraction: %w", err)
 	}
 	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
+	if _, err := io.Copy(counter, f); err != nil { return fmt.Errorf("read trailing archive bytes: %w", err) }
 	if err := gz.Close(); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
 	if expectedHex != "" {
 		info, err := f.Stat()

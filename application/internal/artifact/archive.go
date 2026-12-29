@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -127,6 +129,18 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 // ExtractTarGzContextWithLimitsAtRoot extracts into a retained directory handle.
 // Replacing the path used to open root cannot redirect extracted files.
 func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits) error {
+	return ExtractTarGzContextWithLimitsAtRootAndDigest(ctx, archivePath, root, limits, "")
+}
+
+// ExtractTarGzContextWithLimitsAtRootAndDigest verifies the compressed bytes
+// consumed by extraction. The destination must remain unpublished until success.
+func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
+	var expectedHex string
+	if expectedDigest != "" {
+		var err error
+		expectedHex, err = canonicalFileDigest(expectedDigest)
+		if err != nil { return err }
+	}
 	if root == nil {
 		return errors.New("archive extraction root is nil")
 	}
@@ -159,11 +173,13 @@ func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable
 	// path-replacement race between validation and extraction.
-	tr, gz, err := newTarReader(ctx, f)
-	if err != nil {
-		return err
-	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil { return err }
+	hasher := sha256.New()
+	counter := &countingWriter{writer: hasher}
+	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: io.TeeReader(f, counter)})
+	if err != nil { return err }
 	defer gz.Close()
+	tr := tar.NewReader(gz)
 
 	var extractedBytes int64
 	for index, expected := range entries {
@@ -229,12 +245,23 @@ func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string
 	// Ensure the second pass has exactly the same number of entries as the
 	// preflight pass and that the gzip/tar stream terminates cleanly.
 	if _, err := tr.Next(); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("%w: archive gained entries between validation and extraction", ErrManifestInvalid)
-		}
+		if err == nil { return fmt.Errorf("%w: archive gained entries between validation and extraction", ErrManifestInvalid) }
 		return fmt.Errorf("finish archive extraction: %w", err)
 	}
+	if err := gz.Close(); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
+	if expectedHex != "" {
+		info, err := f.Stat()
+		if err != nil { return fmt.Errorf("stat extracted archive: %w", err) }
+		if counter.count != info.Size() { return fmt.Errorf("%w: extraction consumed %d of %d archive bytes", ErrChecksumMismatch, counter.count, info.Size()) }
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual != expectedHex { return fmt.Errorf("%w: extracted archive hashes to sha256:%s", ErrChecksumMismatch, actual) }
+	}
 	return nil
+}
+
+type countingWriter struct { writer io.Writer; count int64 }
+func (w *countingWriter) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p); w.count += int64(n); return n, err
 }
 
 type archiveEntryMetadata struct {

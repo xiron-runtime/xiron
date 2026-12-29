@@ -138,7 +138,7 @@ func InstallLocked(ctx context.Context, lock Lock, moduleID string, options Inst
 	}
 	defer stageRoot.Close()
 	limits := artifact.ArchiveLimits{MaxEntries: installMaxEntries, MaxTotalBytes: installMaxBytes, MaxFileBytes: installMaxFileBytes, MaxPathBytes: 4096, MaxPathDepth: 32}
-	if err := artifact.ExtractTarGzContextWithLimitsAtRoot(ctx, object, stageRoot, limits); err != nil {
+	if err := artifact.ExtractTarGzContextWithLimitsAtRootAndDigest(ctx, object, stageRoot, limits, module.Archive.SHA256); err != nil {
 		_ = stageRoot.Close()
 		return "", false, fmt.Errorf("extract locked Module %s@%s: %w", moduleID, module.Version, err)
 	}

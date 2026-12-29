@@ -129,7 +129,6 @@ func TestFileCASInventoryReadsLargeNamespacesInBoundedPages(t *testing.T) {
 	}
 }
 
-
 func TestFileCASInventoryRejectsSymlinkedRootAncestor(t *testing.T) {
 	base := t.TempDir()
 	realParent := filepath.Join(base, "real-parent")

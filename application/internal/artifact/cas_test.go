@@ -475,7 +475,6 @@ func TestDigestRootFileContextRejectsReplacedSymlink(t *testing.T) {
 	}
 }
 
-
 func TestFileCASRejectsSymlinkedSourceAncestor(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -385,6 +386,12 @@ func TestFileCASOperationsStayAnchoredAfterRootReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
+	if runtime.GOOS == "windows" {
+		// Windows does not permit renaming a directory while an os.Root handle
+		// retains it. The rooted publication path is exercised by the other CAS
+		// tests; this adversarial replacement scenario is Unix-specific.
+		t.Skip("Windows prevents replacing a directory retained by os.Root")
+	}
 	if err := os.Rename(storePath, filepath.Join(parent, "cas-original")); err != nil {
 		t.Fatal(err)
 	}

@@ -1090,7 +1090,6 @@ func TestArchiveByteLimitReaderZeroLengthReadDoesNotConsumeInput(t *testing.T) {
 	}
 }
 
-
 func TestExtractTarGzRejectsSymlinkedArchiveAncestor(t *testing.T) {
 	base := t.TempDir()
 	real := filepath.Join(base, "real")

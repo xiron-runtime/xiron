@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -129,41 +130,15 @@ func (c *ReferenceCatalog) Register(ctx context.Context, kind ReferenceKind, own
 		return err
 	}
 	defer unlock()
-	path := filepath.Join(c.root, key+".json")
-	if existing, err := readObjectReference(path); err == nil {
-		if existing.Kind == ref.Kind && existing.Owner == ref.Owner && existing.Digest == ref.Digest {
-			return nil
-		}
+	root, err := c.openRoot()
+	if err != nil { return err }
+	defer root.Close()
+	if existing, err := readObjectReferenceAt(root, key+".json"); err == nil {
+		if existing.Kind == ref.Kind && existing.Owner == ref.Owner && existing.Digest == ref.Digest { return nil }
 		return ErrReferenceConflict
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
+	} else if !errors.Is(err, os.ErrNotExist) { return err }
 	ref.CreatedAt = time.Now().UTC()
-	data, err := json.Marshal(ref)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(c.root, ".reference-stage-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err = f.Write(append(data, '\n')); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncReferenceDirectory(c.root)
+	return writeObjectReferenceAt(root, key+".json", ref)
 }
 
 func (c *ReferenceCatalog) Remove(ctx context.Context, kind ReferenceKind, owner, digest string) error {
@@ -176,21 +151,58 @@ func (c *ReferenceCatalog) Remove(ctx context.Context, kind ReferenceKind, owner
 		return err
 	}
 	defer unlock()
-	path := filepath.Join(c.root, key+".json")
-	got, err := readObjectReference(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if got.Kind != want.Kind || got.Owner != want.Owner || got.Digest != want.Digest {
-		return ErrReferenceConflict
-	}
-	if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return syncReferenceDirectory(c.root)
+	root, err := c.openRoot()
+	if err != nil { return err }
+	defer root.Close()
+	got, err := readObjectReferenceAt(root, key+".json")
+	if errors.Is(err, os.ErrNotExist) { return nil }
+	if err != nil { return err }
+	if got.Kind != want.Kind || got.Owner != want.Owner || got.Digest != want.Digest { return ErrReferenceConflict }
+	if err = root.Remove(key + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) { return err }
+	return syncReferenceRoot(root)
+}
+
+func (c *ReferenceCatalog) openRoot() (*os.Root, error) {
+	info, err := os.Lstat(c.root)
+	if err != nil { return nil, err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() { return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid) }
+	root, err := os.OpenRoot(c.root)
+	if err != nil { return nil, err }
+	f, err := root.Open(".")
+	if err != nil { _ = root.Close(); return nil, err }
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil { _ = root.Close(); return nil, err }
+	if !opened.IsDir() || !os.SameFile(info, opened) { _ = root.Close(); return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid) }
+	return root, nil
+}
+
+func writeObjectReferenceAt(root *os.Root, name string, ref ObjectReference) error {
+	if root == nil || name == "" || filepath.Base(name) != name || name == "." || name == ".." { return fmt.Errorf("%w: invalid reference entry name %q", ErrManifestInvalid, name) }
+	data, err := json.Marshal(ref)
+	if err != nil { return err }
+	var nonce [16]byte
+	if _, err = rand.Read(nonce[:]); err != nil { return err }
+	stage := ".reference-stage-" + hex.EncodeToString(nonce[:])
+	f, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil { return err }
+	cleanup := true
+	defer func() { if cleanup { _ = root.Remove(stage) } }()
+	if _, err = f.Write(append(data, '\\n')); err != nil { _ = f.Close(); return err }
+	if err = f.Sync(); err != nil { _ = f.Close(); return err }
+	if err = f.Close(); err != nil { return err }
+	if err = root.Rename(stage, name); err != nil { return err }
+	cleanup = false
+	return syncReferenceRoot(root)
+}
+
+func syncReferenceRoot(root *os.Root) error {
+	if runtime.GOOS == "windows" { return nil }
+	d, err := root.Open(".")
+	if err != nil { return err }
+	defer d.Close()
+	if err = d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) { return err }
+	return nil
 }
 
 func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) {
@@ -209,23 +221,12 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
 		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
 	}
-	root, err := os.OpenRoot(c.root)
-	if err != nil {
-		return nil, err
-	}
+	root, err := c.openRoot()
+	if err != nil { return nil, err }
 	defer root.Close()
 	anchoredDir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	defer anchoredDir.Close()
-	openedInfo, err := anchoredDir.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !openedInfo.IsDir() || !os.SameFile(rootInfo, openedInfo) {
-		return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid)
-	}
 	const referencePageSize = 256
 	refs := make([]ObjectReference, 0)
 	for {
@@ -271,7 +272,6 @@ func (c *ReferenceCatalog) List(ctx context.Context) ([]ObjectReference, error) 
 	})
 	return refs, nil
 }
-
 
 func readObjectReferenceAt(root *os.Root, name string) (ObjectReference, error) {
 	var ref ObjectReference
@@ -357,18 +357,10 @@ func readObjectReference(path string) (ObjectReference, error) {
 }
 
 func syncReferenceDirectory(path string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	if err = d.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
-		return err
-	}
-	return nil
+	root, err := os.OpenRoot(path)
+	if err != nil { return err }
+	defer root.Close()
+	return syncReferenceRoot(root)
 }
 
 // InventoryWithReferences combines verified CAS objects with durable references.

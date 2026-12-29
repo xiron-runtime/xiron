@@ -248,6 +248,7 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 		if err == nil { return fmt.Errorf("%w: archive gained entries between validation and extraction", ErrManifestInvalid) }
 		return fmt.Errorf("finish archive extraction: %w", err)
 	}
+	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
 	if err := gz.Close(); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
 	if expectedHex != "" {
 		info, err := f.Stat()

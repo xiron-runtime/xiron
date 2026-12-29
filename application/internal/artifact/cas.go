@@ -239,31 +239,11 @@ func publishCASObjectAt(ctx context.Context, root *os.Root, stageName, objectNam
 }
 
 func (s *FileCAS) openStoreRoot() (*os.Root, error) {
-	info, err := os.Lstat(s.root)
+	// Retain the complete path without following a symlink in any ancestor.
+	// Inventory and mutating CAS operations must share the same root policy.
+	root, err := openRealDirectoryRoot(s.root)
 	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: CAS root is not a real directory", ErrManifestInvalid)
-	}
-	root, err := os.OpenRoot(s.root)
-	if err != nil {
-		return nil, err
-	}
-	f, err := root.Open(".")
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	if !opened.IsDir() || !os.SameFile(info, opened) {
-		_ = root.Close()
-		return nil, fmt.Errorf("%w: CAS root changed while opening", ErrManifestInvalid)
+		return nil, fmt.Errorf("open CAS root without traversing symlinked ancestors: %w", err)
 	}
 	for _, name := range []string{"sha256", ".quarantine"} {
 		if err := verifyRootDirectory(root, name); err != nil {

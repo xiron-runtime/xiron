@@ -42,7 +42,7 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	store, err := openExistingDirectoryRoot(s.root)
+	store, err := openRealDirectoryRoot(s.root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []ObjectInfo{}, nil
 	}
@@ -141,10 +141,10 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	return result, nil
 }
 
-// openExistingDirectoryRoot retains an existing directory by walking each
+// openRealDirectoryRoot retains an existing directory by walking each
 // component from the volume root. Unlike os.OpenRoot(path), this does not
 // silently traverse a symlink in an ancestor of the CAS root.
-func openExistingDirectoryRoot(path string) (*os.Root, error) {
+func openRealDirectoryRoot(path string) (*os.Root, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -168,7 +168,7 @@ func openExistingDirectoryRoot(path string) (*os.Root, error) {
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			_ = root.Close()
-			return nil, fmt.Errorf("%w: CAS root component %q is not a real directory", ErrManifestInvalid, component)
+			return nil, fmt.Errorf("%w: directory root component %q is not a real directory", ErrManifestInvalid, component)
 		}
 		next, err := root.OpenRoot(component)
 		if err != nil {
@@ -189,7 +189,7 @@ func openExistingDirectoryRoot(path string) (*os.Root, error) {
 			if statErr != nil {
 				return nil, statErr
 			}
-			return nil, fmt.Errorf("%w: CAS root component %q changed while opening", ErrManifestInvalid, component)
+			return nil, fmt.Errorf("%w: directory root component %q changed while opening", ErrManifestInvalid, component)
 		}
 		if err := root.Close(); err != nil {
 			_ = next.Close()

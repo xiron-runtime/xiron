@@ -173,33 +173,9 @@ func (c *ReferenceCatalog) Remove(ctx context.Context, kind ReferenceKind, owner
 }
 
 func (c *ReferenceCatalog) openRoot() (*os.Root, error) {
-	info, err := os.Lstat(c.root)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: reference root is not a real directory", ErrManifestInvalid)
-	}
-	root, err := os.OpenRoot(c.root)
-	if err != nil {
-		return nil, err
-	}
-	f, err := root.Open(".")
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		_ = root.Close()
-		return nil, err
-	}
-	if !opened.IsDir() || !os.SameFile(info, opened) {
-		_ = root.Close()
-		return nil, fmt.Errorf("%w: reference root changed while opening", ErrManifestInvalid)
-	}
-	return root, nil
+	// Keep every ancestor anchored; checking only the final directory would
+	// still permit a replaced parent symlink to redirect catalog operations.
+	return openRealDirectoryRoot(c.root)
 }
 
 func writeObjectReferenceAt(root *os.Root, name string, ref ObjectReference) error {

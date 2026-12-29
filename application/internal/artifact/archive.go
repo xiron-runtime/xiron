@@ -97,7 +97,7 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	// Retain one safely opened archive descriptor across preflight and
 	// extraction. Reopening archivePath after validation would permit a path
 	// replacement to substitute different bytes between the two passes.
-	archiveFile, _, err := openArchiveSource(archivePath)
+	archiveFile, _, err := openRegularSource(archivePath)
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string
 // ExtractTarGzContextWithLimitsAtRootAndDigest verifies the compressed bytes
 // consumed by extraction. The destination must remain unpublished until success.
 func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
-	archiveFile, _, err := openArchiveSource(archivePath)
+	archiveFile, _, err := openRegularSource(archivePath)
 	if err != nil {
 		return err
 	}

@@ -104,27 +104,14 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	sourceInfo, err := os.Lstat(source)
+	// Retain a descriptor opened without traversing symlinked ancestors.
+	// The same descriptor is used for hashing and staging, so path replacement
+	// cannot redirect the bytes being published.
+	input, openedInfo, err := openRegularSource(source)
 	if err != nil {
-		return "", false, err
-	}
-	if sourceInfo.Mode()&os.ModeSymlink != 0 || !sourceInfo.Mode().IsRegular() {
-		return "", false, fmt.Errorf("%w: CAS source %q is not a regular file", ErrManifestInvalid, source)
-	}
-	// Open once and retain this descriptor through hashing and staging. A path
-	// replacement after this point cannot redirect the bytes being published.
-	input, err := os.Open(source)
-	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("open CAS source %q: %w", source, err)
 	}
 	defer input.Close()
-	openedInfo, err := input.Stat()
-	if err != nil {
-		return "", false, err
-	}
-	if !openedInfo.Mode().IsRegular() || !os.SameFile(sourceInfo, openedInfo) {
-		return "", false, fmt.Errorf("%w: CAS source changed while opening", ErrManifestInvalid)
-	}
 	if maxBytes > 0 && openedInfo.Size() > maxBytes {
 		return "", false, fmt.Errorf("CAS source exceeds %d bytes", maxBytes)
 	}

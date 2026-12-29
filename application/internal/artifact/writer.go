@@ -166,9 +166,9 @@ func writeArchive(tmp *os.File, entries []ArchiveFile) error {
 	return gz.Close()
 }
 
-// openArchiveSource opens a regular source file without traversing symlinked
+// openRegularSource opens a regular file without traversing symlinked
 // ancestors. Every directory transition is made through a retained os.Root.
-func openArchiveSource(path string) (*os.File, os.FileInfo, error) {
+func openRegularSource(path string) (*os.File, os.FileInfo, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
@@ -250,7 +250,7 @@ func openArchiveSource(path string) (*os.File, os.FileInfo, error) {
 // executable bit. The size and mode are taken from the opened file so the tar
 // header describes exactly the bytes that follow.
 func writeArchiveFile(tw *tar.Writer, file ArchiveFile) error {
-	src, info, err := openArchiveSource(file.Path)
+	src, info, err := openRegularSource(file.Path)
 	if err != nil {
 		return fmt.Errorf("archive entry %q source %q: %w", file.Name, file.Path, err)
 	}

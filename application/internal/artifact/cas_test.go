@@ -474,3 +474,34 @@ func TestDigestRootFileContextRejectsReplacedSymlink(t *testing.T) {
 		t.Fatalf("digest replaced rooted object error = %v, want ErrManifestInvalid", err)
 	}
 }
+
+
+func TestFileCASRejectsSymlinkedSourceAncestor(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(real, "payload")
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cas, err := NewFileCAS(filepath.Join(t.TempDir(), "cas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cas.EnsureFile(context.Background(), filepath.Join(alias, "payload"), ""); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("EnsureFile through symlinked source ancestor error = %v, want ErrManifestInvalid", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cas.Root(), "sha256"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("unsafe source published %d CAS objects", len(entries))
+	}
+}

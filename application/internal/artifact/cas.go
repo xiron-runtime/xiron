@@ -238,19 +238,6 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 // publishCASObject commits a fully verified staging file only while the
 // operation remains active. Cancellation is checked at the final publication
 // boundary so a cancelled ingestion cannot make a new object visible.
-func publishCASObject(ctx context.Context, stagePath, object, digest string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.Rename(stagePath, object); err != nil {
-		return fmt.Errorf("publish CAS object %s: %w", digest, err)
-	}
-	if err := syncDirectory(filepath.Dir(object)); err != nil {
-		return fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
-	}
-	return nil
-}
-
 func publishCASObjectAt(ctx context.Context, root *os.Root, stageName, objectName, digest string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -476,41 +463,6 @@ func (s *FileCAS) lock(ctx context.Context, hexDigest string) (func(), error) {
 		return nil, fmt.Errorf("lock artifact object %s: %w", hexDigest, err)
 	}
 	return func() { _ = lock.Close() }, nil
-}
-
-func (s *FileCAS) quarantine(object string) error {
-	info, err := os.Lstat(object)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-		return fmt.Errorf("%w: refusing to quarantine a directory at an object path", ErrManifestInvalid)
-	}
-	placeholder, err := os.CreateTemp(filepath.Join(s.root, ".quarantine"), "corrupt-*")
-	if err != nil {
-		return err
-	}
-	target := placeholder.Name()
-	if err := placeholder.Close(); err != nil {
-		_ = os.Remove(target)
-		return err
-	}
-	if err := os.Remove(target); err != nil {
-		return err
-	}
-	if err := os.Rename(object, target); err != nil {
-		return err
-	}
-	if err := syncDirectory(filepath.Dir(object)); err != nil {
-		return fmt.Errorf("sync CAS object directory after quarantine: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(target)); err != nil {
-		return fmt.Errorf("sync CAS quarantine directory: %w", err)
-	}
-	return nil
 }
 
 func canonicalFileDigest(digest string) (string, error) {

@@ -327,21 +327,45 @@ func TestFileCASEnforceMaximumInt64SizeLimit(t *testing.T) {
 
 func TestPublishCASObjectHonorsCancellationAtCommitBoundary(t *testing.T) {
 	dir := t.TempDir()
-	stage := filepath.Join(dir, ".stage")
-	object := filepath.Join(dir, "published")
-	if err := os.WriteFile(stage, []byte("verified payload"), 0o600); err != nil {
+	cas, err := NewFileCAS(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := cas.ensureLayout(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := cas.openStoreRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	stageName, err := newCASStageName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.ToSlash(filepath.Join("sha256", stageName))
+	f, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("verified payload")); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	object := filepath.ToSlash(filepath.Join("sha256", "published"))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := publishCASObject(ctx, stage, object, "sha256:test")
+	err = publishCASObjectAt(ctx, root, stage, object, "sha256:test")
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("publishCASObject error = %v, want context.Canceled", err)
+		t.Fatalf("publishCASObjectAt error = %v, want context.Canceled", err)
 	}
-	if _, err := os.Stat(stage); err != nil {
+	if _, err := root.Stat(stage); err != nil {
 		t.Fatalf("cancelled staging file was unexpectedly removed: %v", err)
 	}
-	if _, err := os.Stat(object); !errors.Is(err, os.ErrNotExist) {
+	if _, err := root.Stat(object); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancelled operation published object: stat error = %v", err)
 	}
 }

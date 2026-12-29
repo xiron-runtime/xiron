@@ -329,16 +329,15 @@ func verifyRootDirectory(root *os.Root, name string) error {
 }
 
 func digestRootFileContext(ctx context.Context, root *os.Root, name string, enumerated os.FileInfo) (string, error) {
-	info := enumerated
-	var err error
-	if info == nil {
-		info, err = root.Lstat(name)
-		if err != nil {
-			return "", err
-		}
+	current, err := root.Lstat(name)
+	if err != nil {
+		return "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() {
 		return "", fmt.Errorf("%w: CAS object is not a regular file", ErrManifestInvalid)
+	}
+	if enumerated != nil && !os.SameFile(enumerated, current) {
+		return "", fmt.Errorf("%w: CAS object changed after inspection", ErrManifestInvalid)
 	}
 	f, err := root.Open(name)
 	if err != nil {
@@ -349,7 +348,7 @@ func digestRootFileContext(ctx context.Context, root *os.Root, name string, enum
 	if err != nil {
 		return "", err
 	}
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+	if !opened.Mode().IsRegular() || !os.SameFile(current, opened) {
 		return "", fmt.Errorf("%w: CAS object changed while opening", ErrManifestInvalid)
 	}
 	h := sha256.New()

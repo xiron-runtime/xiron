@@ -406,3 +406,40 @@ func TestFileCASOperationsStayAnchoredAfterRootReplacement(t *testing.T) {
 		t.Fatalf("publication escaped retained CAS root: %v", err)
 	}
 }
+func TestDigestRootFileContextRejectsReplacedSymlink(t *testing.T) {
+	parent := t.TempDir()
+	store := filepath.Join(parent, "cas")
+	cas, err := NewFileCAS(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cas.ensureLayout(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := cas.openStoreRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	name := filepath.ToSlash(filepath.Join("sha256", strings.Repeat("a", 64)))
+	if err := root.WriteFile(name, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := root.Lstat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "target")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(store, name)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := digestRootFileContext(context.Background(), root, name, observed); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("digest replaced rooted object error = %v, want ErrManifestInvalid", err)
+	}
+}

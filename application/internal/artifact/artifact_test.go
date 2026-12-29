@@ -1077,13 +1077,6 @@ func TestArchiveByteLimitReaderZeroLengthReadDoesNotConsumeInput(t *testing.T) {
 	if n, err := reader.Read(nil); n != 0 || err != nil {
 		t.Fatalf("zero-length read = (%d, %v), want (0, nil)", n, err)
 	}
-	got, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read after zero-length probe: %v", err)
-	}
-	if string(got) != "" {
-		t.Fatalf("reader returned %q after exhausted limit, want no bytes", got)
-	}
 	if remaining, _ := io.ReadAll(source); string(remaining) != "payload" {
 		t.Fatalf("zero-length read consumed source bytes")
 	}

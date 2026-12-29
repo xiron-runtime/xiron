@@ -140,7 +140,9 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	if expectedDigest != "" {
 		var err error
 		expectedHex, err = canonicalFileDigest(expectedDigest)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 	}
 	if root == nil {
 		return errors.New("archive extraction root is nil")
@@ -174,12 +176,16 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable
 	// path-replacement race between validation and extraction.
-	if _, err := f.Seek(0, io.SeekStart); err != nil { return err }
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
 	hasher := sha256.New()
 	counter := &countingWriter{writer: hasher}
 	raw := bufio.NewReader(io.TeeReader(f, counter))
 	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: raw})
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer gz.Close()
 	gz.Multistream(false)
 	tr := tar.NewReader(gz)
@@ -248,25 +254,47 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	// Ensure the second pass has exactly the same number of entries as the
 	// preflight pass and that the gzip/tar stream terminates cleanly.
 	if _, err := tr.Next(); err != io.EOF {
-		if err == nil { return fmt.Errorf("%w: archive gained entries between validation and extraction", ErrManifestInvalid) }
+		if err == nil {
+			return fmt.Errorf("%w: archive gained entries between validation and extraction", ErrManifestInvalid)
+		}
 		return fmt.Errorf("finish archive extraction: %w", err)
 	}
-	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
-	if _, err := io.Copy(counter, f); err != nil { return fmt.Errorf("read trailing archive bytes: %w", err) }
-	if err := gz.Close(); err != nil { return fmt.Errorf("finish compressed archive: %w", err) }
+	// Finish the first gzip member so its checksum is verified. Hash trailing
+	// raw bytes without decompressing additional members or expanding them.
+	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil {
+		return fmt.Errorf("finish compressed archive: %w", err)
+	}
+	if _, err := io.Copy(counter, f); err != nil {
+		return fmt.Errorf("read trailing archive bytes: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return fmt.Errorf("finish compressed archive: %w", err)
+	}
 	if expectedHex != "" {
 		info, err := f.Stat()
-		if err != nil { return fmt.Errorf("stat extracted archive: %w", err) }
-		if counter.count != info.Size() { return fmt.Errorf("%w: extraction consumed %d of %d archive bytes", ErrChecksumMismatch, counter.count, info.Size()) }
+		if err != nil {
+			return fmt.Errorf("stat extracted archive: %w", err)
+		}
+		if counter.count != info.Size() {
+			return fmt.Errorf("%w: extraction consumed %d of %d archive bytes", ErrChecksumMismatch, counter.count, info.Size())
+		}
 		actual := hex.EncodeToString(hasher.Sum(nil))
-		if actual != expectedHex { return fmt.Errorf("%w: extracted archive hashes to sha256:%s", ErrChecksumMismatch, actual) }
+		if actual != expectedHex {
+			return fmt.Errorf("%w: extracted archive hashes to sha256:%s", ErrChecksumMismatch, actual)
+		}
 	}
 	return nil
 }
 
-type countingWriter struct { writer io.Writer; count int64 }
+type countingWriter struct {
+	writer io.Writer
+	count int64
+}
+
 func (w *countingWriter) Write(p []byte) (int, error) {
-	n, err := w.writer.Write(p); w.count += int64(n); return n, err
+	n, err := w.writer.Write(p)
+	w.count += int64(n)
+	return n, err
 }
 
 type archiveEntryMetadata struct {

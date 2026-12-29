@@ -924,6 +924,25 @@ func TestExtractTarGzContextWithLimitsAcceptsNilContext(t *testing.T) {
 	}
 }
 
+func TestExtractTarGzAtRootVerifiesDigestForLargeArchive(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "large-package.tar.gz")
+	payload := string(bytes.Repeat([]byte("module-payload-"), 1<<15))
+	writeTarGz(t, archive, map[string]string{"pkg/bin/runtime": payload})
+	digest, err := DigestFile(archive)
+	if err != nil { t.Fatal(err) }
+	destination := filepath.Join(dir, "stage")
+	if err := os.Mkdir(destination, 0o700); err != nil { t.Fatal(err) }
+	root, err := os.OpenRoot(destination)
+	if err != nil { t.Fatal(err) }
+	defer root.Close()
+	if err := ExtractTarGzContextWithLimitsAtRootAndDigest(context.Background(), archive, root, ArchiveLimits{}, digest); err != nil {
+		t.Fatalf("digest-enforced extraction: %v", err)
+	}
+	got, err := root.ReadFile("bin/runtime")
+	if err != nil || string(got) != payload { t.Fatalf("extracted payload length=%d err=%v", len(got), err) }
+}
+
 func TestExtractTarGzAtRootRejectsDigestMismatchBeforePublish(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "package.tar.gz")

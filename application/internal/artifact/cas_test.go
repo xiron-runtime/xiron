@@ -324,3 +324,24 @@ func TestFileCASEnforceMaximumInt64SizeLimit(t *testing.T) {
 		t.Fatalf("published payload = %q, err=%v", got, err)
 	}
 }
+
+func TestPublishCASObjectHonorsCancellationAtCommitBoundary(t *testing.T) {
+	dir := t.TempDir()
+	stage := filepath.Join(dir, ".stage")
+	object := filepath.Join(dir, "published")
+	if err := os.WriteFile(stage, []byte("verified payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := publishCASObject(ctx, stage, object, "sha256:test")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("publishCASObject error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("cancelled staging file was unexpectedly removed: %v", err)
+	}
+	if _, err := os.Stat(object); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled operation published object: stat error = %v", err)
+	}
+}

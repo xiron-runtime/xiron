@@ -212,13 +212,27 @@ func (s *FileCAS) EnsureFileWithLimit(ctx context.Context, source, expectedDiges
 	if stagedDigest != digest {
 		return "", false, fmt.Errorf("%w: staged CAS object hashes to %s, source was %s", ErrChecksumMismatch, stagedDigest, digest)
 	}
-	if err := os.Rename(stagePath, object); err != nil {
-		return "", false, fmt.Errorf("publish CAS object %s: %w", digest, err)
-	}
-	if err := syncDirectory(filepath.Dir(object)); err != nil {
-		return "", false, fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
+	if err := publishCASObject(ctx, stagePath, object, digest); err != nil {
+		return "", false, err
 	}
 	return object, false, nil
+}
+
+
+// publishCASObject commits a fully verified staging file only while the
+// operation remains active. Cancellation is checked at the final publication
+// boundary so a cancelled ingestion cannot make a new object visible.
+func publishCASObject(ctx context.Context, stagePath, object, digest string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(stagePath, object); err != nil {
+		return fmt.Errorf("publish CAS object %s: %w", digest, err)
+	}
+	if err := syncDirectory(filepath.Dir(object)); err != nil {
+		return fmt.Errorf("sync CAS object directory after publishing %s: %w", digest, err)
+	}
+	return nil
 }
 
 // casSourceReaderWithLimit adds a one-byte overflow probe without overflowing

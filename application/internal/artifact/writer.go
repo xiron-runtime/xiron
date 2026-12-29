@@ -69,7 +69,6 @@ func WriteTarGz(dst string, files []ArchiveFile) error {
 	})
 }
 
-
 // openArchiveDirectoryRoot validates and retains the output directory so
 // archive publication cannot be redirected by replacing a path ancestor.
 func openArchiveDirectoryRoot(dir string) (*os.Root, error) {
@@ -167,31 +166,96 @@ func writeArchive(tmp *os.File, entries []ArchiveFile) error {
 	return gz.Close()
 }
 
+
+// openArchiveSource opens a regular source file without traversing symlinked
+// ancestors. Every directory transition is made through a retained os.Root.
+func openArchiveSource(path string) (*os.File, os.FileInfo, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	absolute = filepath.Clean(absolute)
+	volume := filepath.VolumeName(absolute)
+	rootPath := volume + string(os.PathSeparator)
+	remaining := strings.TrimPrefix(absolute, rootPath)
+	components := strings.Split(remaining, string(os.PathSeparator))
+	if len(components) == 0 || components[len(components)-1] == "" || components[len(components)-1] == "." || components[len(components)-1] == ".." {
+		return nil, nil, fmt.Errorf("%w: invalid archive source path", ErrManifestInvalid)
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	for _, component := range components[:len(components)-1] {
+		if component == "" || component == "." {
+			continue
+		}
+		info, err := root.Lstat(component)
+		if err != nil {
+			return nil, nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil, nil, fmt.Errorf("%w: archive source ancestor %q is not a real directory", ErrManifestInvalid, component)
+		}
+		next, err := root.OpenRoot(component)
+		if err != nil {
+			return nil, nil, err
+		}
+		f, err := next.Open(".")
+		if err != nil {
+			_ = next.Close()
+			return nil, nil, err
+		}
+		opened, statErr := f.Stat()
+		_ = f.Close()
+		if statErr != nil {
+			_ = next.Close()
+			return nil, nil, statErr
+		}
+		if !opened.IsDir() || !os.SameFile(info, opened) {
+			_ = next.Close()
+			return nil, nil, fmt.Errorf("%w: archive source ancestor %q changed while opening", ErrManifestInvalid, component)
+		}
+		if err := root.Close(); err != nil {
+			_ = next.Close()
+			return nil, nil, err
+		}
+		root = next
+	}
+	name := components[len(components)-1]
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w: archive source is not a regular file", ErrManifestInvalid)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%w: archive source changed while opening", ErrManifestInvalid)
+	}
+	return f, opened, nil
+}
+
 // writeArchiveFile rejects non-regular sources and preserves only the
 // executable bit. The size and mode are taken from the opened file so the tar
 // header describes exactly the bytes that follow.
 func writeArchiveFile(tw *tar.Writer, file ArchiveFile) error {
-	sourceInfo, err := os.Lstat(file.Path)
-	if err != nil {
-		return fmt.Errorf("archive entry %q source %q: %w", file.Name, file.Path, err)
-	}
-	if !sourceInfo.Mode().IsRegular() {
-		return fmt.Errorf("%w: archive entry %q source %q is not a regular file", ErrManifestInvalid, file.Name, file.Path)
-	}
-
-	src, err := os.Open(file.Path)
+	src, info, err := openArchiveSource(file.Path)
 	if err != nil {
 		return fmt.Errorf("archive entry %q source %q: %w", file.Name, file.Path, err)
 	}
 	defer src.Close()
-
-	info, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || !os.SameFile(sourceInfo, info) {
-		return fmt.Errorf("%w: archive entry %q source %q changed while opening", ErrManifestInvalid, file.Name, file.Path)
-	}
 
 	mode := int64(0o644)
 	if info.Mode()&0o111 != 0 {

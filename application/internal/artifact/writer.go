@@ -55,33 +55,67 @@ func WriteTarGz(dst string, files []ArchiveFile) error {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	name := filepath.Base(dst)
+	if name == "." || name == ".." || strings.HasSuffix(dst, string(os.PathSeparator)) {
+		return fmt.Errorf("%w: invalid archive destination %q", ErrManifestInvalid, dst)
 	}
-	tmp, err := os.CreateTemp(dir, ".xiron-archive-*")
+	root, err := openArchiveDirectoryRoot(filepath.Dir(dst))
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	defer root.Close()
+	return writeArchiveAtomicallyAt(root, name, func(tmp *os.File) error {
+		return writeArchive(tmp, entries)
+	})
+}
 
-	if err := writeArchive(tmp, entries); err != nil {
-		tmp.Close()
-		return err
+
+ // openArchiveDirectoryRoot validates and retains the output directory so
+ // archive publication cannot be redirected by replacing a path ancestor.
+func openArchiveDirectoryRoot(dir string) (*os.Root, error) {
+	if err := ensureRealDirectoryPath(dir); err != nil {
+		return nil, err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync staged archive: %w", err)
+	absolute, err := filepath.Abs(dir)
+	if err != nil { return nil, err }
+	info, err := os.Lstat(absolute)
+	if err != nil { return nil, err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: archive output directory is not a real directory", ErrManifestInvalid)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	root, err := os.OpenRoot(absolute)
+	if err != nil { return nil, err }
+	f, err := root.Open(".")
+	if err != nil { _ = root.Close(); return nil, err }
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil { _ = root.Close(); return nil, err }
+	if !opened.IsDir() || !os.SameFile(info, opened) {
+		_ = root.Close()
+		return nil, fmt.Errorf("%w: archive output directory changed while opening", ErrManifestInvalid)
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return err
+	return root, nil
+}
+
+// writeArchiveAtomicallyAt stages, syncs, and renames a file through a retained
+// directory root. The destination is never opened or truncated.
+func writeArchiveAtomicallyAt(root *os.Root, name string, write func(*os.File) error) error {
+	if root == nil || name == "" || filepath.Base(name) != name || name == "." || name == ".." {
+		return fmt.Errorf("%w: invalid archive output name %q", ErrManifestInvalid, name)
 	}
-	if err := syncDirectory(dir); err != nil {
-		return fmt.Errorf("sync archive directory after publishing %s: %w", dst, err)
+	stageName, err := newCASStageName()
+	if err != nil { return err }
+	f, err := root.OpenFile(stageName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil { return err }
+	published := false
+	defer func() { if !published { _ = root.Remove(stageName) } }()
+	if err := write(f); err != nil { _ = f.Close(); return err }
+	if err := f.Sync(); err != nil { _ = f.Close(); return fmt.Errorf("sync staged archive output: %w", err) }
+	if err := f.Close(); err != nil { return err }
+	if err := root.Rename(stageName, name); err != nil { return err }
+	published = true
+	if err := syncRootDirectory(root, "."); err != nil {
+		return fmt.Errorf("sync archive output directory after publishing %s: %w", name, err)
 	}
 	return nil
 }
@@ -177,23 +211,21 @@ func WriteSHA256SUMS(dst string, archiveDigest string) error {
 	if !validHex(hex) {
 		return fmt.Errorf("invalid archive digest %q: expected 64 hex characters, got %q", archiveDigest, hex)
 	}
-
-	dir := filepath.Dir(dst)
-	sumsPath := filepath.Join(dir, "SHA256SUMS")
-
 	archiveName := filepath.Base(dst)
-
-	f, err := os.Create(sumsPath)
+	if dst == "" || archiveName == "." || archiveName == ".." || strings.HasSuffix(dst, string(os.PathSeparator)) {
+		return fmt.Errorf("%w: invalid archive destination %q", ErrManifestInvalid, dst)
+	}
+	root, err := openArchiveDirectoryRoot(filepath.Dir(dst))
 	if err != nil {
-		return fmt.Errorf("write SHA256SUMS %s: %w", sumsPath, err)
+		return err
 	}
-	defer f.Close()
-
-	if _, err := fmt.Fprintf(f, "%s  %s\n", hex, archiveName); err != nil {
-		return fmt.Errorf("write SHA256SUMS %s: %w", sumsPath, err)
-	}
-
-	return f.Sync()
+	defer root.Close()
+	return writeArchiveAtomicallyAt(root, "SHA256SUMS", func(f *os.File) error {
+		if _, err := fmt.Fprintf(f, "%s  %s\\n", hex, archiveName); err != nil {
+			return fmt.Errorf("write SHA256SUMS: %w", err)
+		}
+		return nil
+	})
 }
 
 // validHex reports whether s is a string of 64 hexadecimal digits.

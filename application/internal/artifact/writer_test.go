@@ -231,3 +231,30 @@ func TestWriteTarGzRejectsInvalidInputs(t *testing.T) {
 		t.Error("empty destination succeeded")
 	}
 }
+
+func TestWriteTarGzRejectsSymlinkedDestinationAncestor(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil { t.Fatal(err) }
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil { t.Skipf("symlink unavailable: %v", err) }
+	source := filepath.Join(base, "source")
+	if err := os.WriteFile(source, []byte("payload"), 0o600); err != nil { t.Fatal(err) }
+	err := WriteTarGz(filepath.Join(alias, "archive.tar.gz"), []ArchiveFile{{Name: "payload", Path: source}})
+	if !errors.Is(err, ErrManifestInvalid) { t.Fatalf("error = %v, want ErrManifestInvalid", err) }
+	if _, err := os.Lstat(filepath.Join(real, "archive.tar.gz")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("archive was published through symlink ancestor: %v", err)
+	}
+}
+
+func TestWriteSHA256SUMSUsesRootedAtomicPublication(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "release.tar.gz")
+	if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil { t.Fatal(err) }
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := WriteSHA256SUMS(archive, digest); err != nil { t.Fatalf("WriteSHA256SUMS: %v", err) }
+	got, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil { t.Fatal(err) }
+	want := digest + "  release.tar.gz\n"
+	if string(got) != want { t.Fatalf("SHA256SUMS = %q, want %q", got, want) }
+}

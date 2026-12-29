@@ -94,19 +94,16 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 	if err := limits.validate(); err != nil {
 		return err
 	}
-	// Preserve the path-based API's preflight guarantee: malformed archives
-	// must not create or modify the destination directory.
-	archiveFile, err := os.Open(archivePath)
+	// Retain one safely opened archive descriptor across preflight and
+	// extraction. Reopening archivePath after validation would permit a path
+	// replacement to substitute different bytes between the two passes.
+	archiveFile, _, err := openArchiveSource(archivePath)
 	if err != nil {
 		return err
 	}
-	_, _, inspectErr := inspectArchive(ctx, archiveFile, limits)
-	closeErr := archiveFile.Close()
-	if inspectErr != nil {
-		return inspectErr
-	}
-	if closeErr != nil {
-		return closeErr
+	defer archiveFile.Close()
+	if _, _, err := inspectArchive(ctx, archiveFile, limits); err != nil {
+		return err
 	}
 	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -125,7 +122,7 @@ func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string,
 		return err
 	}
 	defer root.Close()
-	return ExtractTarGzContextWithLimitsAtRoot(ctx, archivePath, root, limits)
+	return extractTarGzAtRootAndDigest(ctx, archiveFile, root, limits, "")
 }
 
 // ExtractTarGzContextWithLimitsAtRoot extracts into a retained directory handle.
@@ -137,6 +134,15 @@ func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string
 // ExtractTarGzContextWithLimitsAtRootAndDigest verifies the compressed bytes
 // consumed by extraction. The destination must remain unpublished until success.
 func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
+	archiveFile, _, err := openArchiveSource(archivePath)
+	if err != nil {
+		return err
+	}
+	defer archiveFile.Close()
+	return extractTarGzAtRootAndDigest(ctx, archiveFile, root, limits, expectedDigest)
+}
+
+func extractTarGzAtRootAndDigest(ctx context.Context, f *os.File, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
 	var expectedHex string
 	if expectedDigest != "" {
 		var err error
@@ -157,11 +163,9 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	if err := limits.validate(); err != nil {
 		return err
 	}
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return err
+	if f == nil {
+		return errors.New("archive file is nil")
 	}
-	defer f.Close()
 
 	// Pass one validates every header and computes the common prefix without
 	// retaining file bodies. Keeping only metadata makes memory use proportional

@@ -15,6 +15,15 @@ import (
 	"testing"
 )
 
+func writeTestArchiveSource(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "source.txt")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestDigestFileAndBytesAgree(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "artifact.bin")
@@ -1078,5 +1087,29 @@ func TestArchiveByteLimitReaderZeroLengthReadDoesNotConsumeInput(t *testing.T) {
 	}
 	if remaining, _ := io.ReadAll(source); string(remaining) != "payload" {
 		t.Fatalf("zero-length read consumed source bytes")
+	}
+}
+
+
+func TestExtractTarGzRejectsSymlinkedArchiveAncestor(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(real, "payload.tar.gz")
+	if err := WriteTarGz(archive, []ArchiveFile{{Name: "payload.txt", Path: writeTestArchiveSource(t, "payload")}}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	destination := filepath.Join(base, "destination")
+	if err := ExtractTarGz(filepath.Join(alias, "payload.tar.gz"), destination); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("ExtractTarGz through symlinked archive ancestor error = %v, want ErrManifestInvalid", err)
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination was created after rejecting unsafe archive source: %v", err)
 	}
 }

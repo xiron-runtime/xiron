@@ -269,7 +269,7 @@ func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePa
 	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil {
 		return fmt.Errorf("finish compressed archive: %w", err)
 	}
-	if _, err := io.Copy(counter, f); err != nil {
+	if _, err := io.Copy(io.Discard, raw); err != nil {
 		return fmt.Errorf("read trailing archive bytes: %w", err)
 	}
 	if err := gz.Close(); err != nil {

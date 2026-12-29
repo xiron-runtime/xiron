@@ -142,8 +142,6 @@ func (s *FileCAS) Inventory(ctx context.Context) ([]ObjectInfo, error) {
 	return result, nil
 }
 
-
-
 // openExistingDirectoryRoot retains an existing directory by walking each
 // component from the volume root. Unlike os.OpenRoot(path), this does not
 // silently traverse a symlink in an ancestor of the CAS root.

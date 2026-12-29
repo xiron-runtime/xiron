@@ -70,10 +70,20 @@ func WriteTarGz(dst string, files []ArchiveFile) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync staged archive: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, dst)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("sync archive directory after publishing %s: %w", dst, err)
+	}
+	return nil
 }
 
 // writeArchive streams entries into tmp. Keeping it separate lets WriteTarGz

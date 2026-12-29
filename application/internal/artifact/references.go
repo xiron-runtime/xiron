@@ -188,7 +188,7 @@ func writeObjectReferenceAt(root *os.Root, name string, ref ObjectReference) err
 	if err != nil { return err }
 	cleanup := true
 	defer func() { if cleanup { _ = root.Remove(stage) } }()
-	if _, err = f.Write(append(data, '\\n')); err != nil { _ = f.Close(); return err }
+	if _, err = f.Write(append(data, '\n')); err != nil { _ = f.Close(); return err }
 	if err = f.Sync(); err != nil { _ = f.Close(); return err }
 	if err = f.Close(); err != nil { return err }
 	if err = root.Rename(stage, name); err != nil { return err }

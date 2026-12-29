@@ -237,6 +237,9 @@ func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id stri
 		archiveBytes += bytesRead
 		closeErr := releaseRoot.Close()
 		if digestErr != nil {
+			if remaining < maxLocalArchive {
+				return nil, fmt.Errorf("%w: local Module %s aggregate archive verification budget of %d bytes exhausted", ErrResolutionLimit, id, archiveBudget)
+			}
 			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, digestErr)
 		}
 		if closeErr != nil {

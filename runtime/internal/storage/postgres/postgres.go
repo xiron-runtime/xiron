@@ -131,6 +131,20 @@ func (s *Store) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, s.db, prefix)
 }
 
+func (s *Store) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := s.guard(); err != nil {
+		return nil, err
+	}
+	if err := s.gate.BeginRead(); err != nil {
+		return nil, err
+	}
+	defer s.gate.EndRead()
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	return listAfter(ctx, s.db, prefix, after, limit)
+}
+
 func (s *Store) Ping(ctx context.Context) error {
 	if err := s.guard(); err != nil {
 		return err
@@ -364,6 +378,9 @@ func (t *txOps) CompareAndSwap(ctx context.Context, key string, old, new []byte)
 func (t *txOps) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
 }
+func (t *txOps) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listAfter(ctx, t.tx, prefix, after, limit)
+}
 
 type timerTx struct {
 	tx *sql.Tx
@@ -380,6 +397,12 @@ func (t timerTx) CompareAndSwap(ctx context.Context, key string, old, new []byte
 func (t timerTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return list(ctx, t.tx, prefix)
 }
+func (t timerTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listAfter(ctx, t.tx, prefix, after, limit)
+}
+func (t timerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
+	return claimTimerExpected(ctx, t.tx, timerKey, owner, lease, dueAt, data, time.Now())
+}
 func (t timerTx) GetTimer(ctx context.Context, timerKey string) ([]byte, error) {
 	return getTimer(ctx, t.tx, timerKey)
 }
@@ -392,8 +415,53 @@ func (t timerTx) DeleteTimer(ctx context.Context, timerKey string) error {
 func (t timerTx) DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error) {
 	return deleteTimerOwned(ctx, t.tx, timerKey, owner)
 }
+func (t timerTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if owner == "" {
+		return false, storage.ErrTimerOwnerEmpty
+	}
+	res, err := t.tx.ExecContext(ctx,
+		`DELETE FROM timer_store WHERE key = $1 AND owner = $2 AND lease_expires_at IS NOT NULL AND lease_expires_at > $3`,
+		timerKey, owner, now.UTC(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("postgres delete live timer owned %q: %w", timerKey, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("postgres delete live timer owned %q rows affected: %w", timerKey, err)
+	}
+	return affected == 1, nil
+}
+
+func (t timerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, storage.ErrTimerOwnerEmpty
+	}
+	if now.IsZero() {
+		return false, fmt.Errorf("timer lease-check time is required")
+	}
+	res, err := t.tx.ExecContext(ctx,
+		`UPDATE timer_store SET owner = NULL, lease_expires_at = NULL WHERE key = $1 AND owner = $2 AND lease_expires_at IS NOT NULL AND lease_expires_at > $3`,
+		timerKey, owner, now.UTC(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("postgres release live timer claim %q: %w", timerKey, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("postgres release live timer claim %q rows affected: %w", timerKey, err)
+	}
+	return affected == 1, nil
+}
+
 func (t timerTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	return listTimers(ctx, t.tx, prefix)
+}
+func (t timerTx) ListTimersAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return listTimersAfter(ctx, t.tx, prefix, after, limit)
 }
 func (t timerTx) ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error) {
 	return claimTimer(ctx, t.tx, timerKey, owner, lease, time.Now())
@@ -485,6 +553,32 @@ func list(ctx context.Context, q querier, prefix string) ([]string, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("postgres list: %w", err)
+	}
+	return keys, nil
+}
+
+func listAfter(ctx context.Context, q querier, prefix, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	rows, err := q.QueryContext(ctx,
+		"SELECT key FROM kv_store WHERE key LIKE $1 ESCAPE '\\' AND key > $2 ORDER BY key LIMIT $3",
+		escapeLike(prefix)+"%", after, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("postgres list after %q: %w", prefix, err)
+	}
+	defer rows.Close()
+	keys := make([]string, 0, limit)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("postgres list after scan: %w", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres list after: %w", err)
 	}
 	return keys, nil
 }
@@ -582,6 +676,29 @@ func renewTimer(ctx context.Context, q querier, key string, owner string, lease 
 	return affected == 1, nil
 }
 
+func listTimersAfter(ctx context.Context, q querier, prefix, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT key FROM timer_store WHERE key LIKE $1 ESCAPE '\\\\' AND key > $2 ORDER BY key LIMIT $3", escapeLike(prefix)+"%", after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list timer keys after %q: %w", prefix, err)
+	}
+	defer rows.Close()
+	keys := make([]string, 0, limit)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
 func listTimers(ctx context.Context, q querier, prefix string) ([]string, error) {
 	pattern := escapeLike(prefix) + "%"
 	rows, err := q.QueryContext(ctx, `SELECT key FROM timer_store WHERE key LIKE $1 ESCAPE '\\' ORDER BY key`, pattern)
@@ -601,6 +718,37 @@ func listTimers(ctx context.Context, q querier, prefix string) ([]string, error)
 		return nil, fmt.Errorf("postgres list timer: %w", err)
 	}
 	return keys, nil
+}
+
+func claimTimerExpected(ctx context.Context, q querier, key, owner string, lease time.Duration, dueAt time.Time, data []byte, now time.Time) (bool, error) {
+	if owner == "" {
+		return false, fmt.Errorf("%w", storage.ErrTimerOwnerEmpty)
+	}
+	if lease <= 0 {
+		return false, fmt.Errorf("timer lease must be positive")
+	}
+	if dueAt.IsZero() || len(data) == 0 {
+		return false, fmt.Errorf("expected timer due time and payload are required")
+	}
+	leaseExpires := now.Add(lease).UTC()
+	res, err := q.ExecContext(ctx,
+		`UPDATE timer_store
+		    SET owner = $1, lease_expires_at = $2, updated_at = NOW()
+		  WHERE key = $3
+		    AND due_at = $4
+		    AND value = $5
+		    AND due_at <= $6
+		    AND (owner IS NULL OR owner = '' OR lease_expires_at IS NULL OR lease_expires_at <= $6)`,
+		owner, leaseExpires, key, dueAt.UTC(), data, now.UTC(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("postgres claim timer expected %q: %w", key, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("postgres claim timer expected %q rows affected: %w", key, err)
+	}
+	return affected == 1, nil
 }
 
 func claimTimer(ctx context.Context, q querier, key string, owner string, lease time.Duration, now time.Time) (bool, error) {

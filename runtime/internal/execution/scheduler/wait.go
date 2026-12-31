@@ -88,6 +88,13 @@ type WaitStore interface {
 	// timer-presence inspection. The poller consults snapshot state for deadline
 	// semantics rather than relying on this list as proof of a future deadline.
 	WaitTimerKeys(ctx context.Context, executionID core.ID, capabilityID core.ID) ([]string, error)
+	// DeleteWaitTimerOwnedBeforeFenced removes a timer and its due index only while
+	// the claimant's lease and the runtime-owner fence are both still valid.
+	DeleteWaitTimerOwnedBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error)
+	// ClaimWaitTimerExpectedFenced atomically claims only the exact timer snapshot
+	// discovered by this poll pass, preventing a replaced timer generation from
+	// being consumed using stale due-time or payload data.
+	ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error)
 	GetSignalDelivery(ctx context.Context, executionID core.ID, deliveryID string) (*executionmodel.SignalDelivery, error)
 	Reload(ctx context.Context, executionID core.ID) (*executionmodel.Execution, error)
 }
@@ -188,6 +195,9 @@ func (s *Scheduler) EnterWait(ctx context.Context, req WaitEntryRequest) error {
 	// The domain mutation, its `before` snapshot, and the commit share one
 	// transition guard so no other driver can commit between them.
 	return req.Execution.RunTransition(func() error {
+		if err := executionmodel.ConfirmDispatchOwnership(ctx); err != nil {
+			return err
+		}
 		// Build no effects here; an invalid key or payload must not leave the
 		// live execution waiting without a durable record.
 		before := req.Execution.Snapshot()
@@ -275,6 +285,9 @@ func (s *Scheduler) BeginRetryWait(ctx context.Context, req RetryWaitRequest) er
 	// The domain mutation, its `before` snapshot, and the commit share one
 	// transition guard so no other driver can commit between them.
 	return req.Execution.RunTransition(func() error {
+		if err := executionmodel.ConfirmDispatchOwnership(ctx); err != nil {
+			return err
+		}
 		before := req.Execution.Snapshot()
 		if err := req.Execution.BeginRetryWait(req.CapabilityID, req.NextAttemptAt); err != nil {
 			return err

@@ -37,6 +37,12 @@ func NewHTTPDownloader() *HTTPDownloader {
 }
 
 func (d *HTTPDownloader) Download(ctx context.Context, rawURL, dst string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("parse artifact url: %w", err)
@@ -44,13 +50,13 @@ func (d *HTTPDownloader) Download(ctx context.Context, rawURL, dst string) error
 
 	switch u.Scheme {
 	case "":
-		return copyLocal(u.Path, dst)
+		return copyLocal(ctx, u.Path, dst)
 	case "file":
 		path, err := artifact.LocalFileURLPath(rawURL)
 		if err != nil {
 			return err
 		}
-		return copyLocal(path, dst)
+		return copyLocal(ctx, path, dst)
 	case "http", "https":
 		return d.downloadRemote(ctx, rawURL, dst)
 	default:
@@ -99,7 +105,7 @@ func scrubURL(rawURL string) string {
 	return u.String()
 }
 
-func copyLocal(source, dst string) error {
+func copyLocal(ctx context.Context, source, dst string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return fmt.Errorf("artifact %s: %w", source, err)
@@ -109,7 +115,7 @@ func copyLocal(source, dst string) error {
 	}
 
 	if info.IsDir() {
-		return copyDir(source, dst)
+		return copyDir(ctx, source, dst)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: local artifact %q is not a regular file or directory", artifact.ErrManifestInvalid, source)
@@ -119,10 +125,10 @@ func copyLocal(source, dst string) error {
 	if info.Mode().Perm()&0o111 != 0 {
 		mode = 0o755
 	}
-	return copyRegularFile(source, dst, mode)
+	return copyRegularFile(ctx, source, dst, mode)
 }
 
-func copyDir(source, dst string) error {
+func copyDir(ctx context.Context, source, dst string) error {
 	info, err := os.Lstat(dst)
 	created := false
 	if errors.Is(err, os.ErrNotExist) {
@@ -136,7 +142,7 @@ func copyDir(source, dst string) error {
 		return fmt.Errorf("%w: local artifact destination %q is not a real directory", artifact.ErrManifestInvalid, dst)
 	}
 
-	if err := artifact.CopyDir(source, dst); err != nil {
+	if err := artifact.CopyDirContext(ctx, source, dst); err != nil {
 		if created {
 			if cleanupErr := os.RemoveAll(dst); cleanupErr != nil {
 				return fmt.Errorf("%w (clean partial local copy: %v)", err, cleanupErr)
@@ -147,11 +153,23 @@ func copyDir(source, dst string) error {
 	return nil
 }
 
+type downloadContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r downloadContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
 // copyRegularFile copies a checked regular file to a new destination without
 // buffering the complete payload. Existing destination files are replaced
 // only after rejecting links and non-regular entries; creation is exclusive
 // after removal so a raced-in symlink cannot be followed.
-func copyRegularFile(source, dst string, mode os.FileMode) error {
+func copyRegularFile(ctx context.Context, source, dst string, mode os.FileMode) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err
@@ -195,7 +213,7 @@ func copyRegularFile(source, dst string, mode os.FileMode) error {
 		}
 	}()
 
-	_, copyErr := io.Copy(out, in)
+	_, copyErr := io.Copy(out, downloadContextReader{ctx: ctx, reader: in})
 	inputCloseErr := in.Close()
 	if copyErr != nil {
 		_ = out.Close()

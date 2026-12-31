@@ -38,6 +38,7 @@ import (
 	"github.com/xiron-runtime/xiron/application/internal/providerctl"
 	"github.com/xiron-runtime/xiron/application/internal/runtimectl"
 	"github.com/xiron-runtime/xiron/application/language"
+	"github.com/xiron-runtime/xiron/application/modulelock"
 	"github.com/xiron-runtime/xiron/application/project"
 	"github.com/xiron-runtime/xiron/application/provider"
 	"github.com/xiron-runtime/xiron/shared/types/core"
@@ -161,6 +162,10 @@ func ExecuteWith(cmd *cobra.Command, opts Options) error {
 		if _, ok := findDeclaration(declarations, opts.Assembly); !ok {
 			return fmt.Errorf("no Assembly named %q is declared by the project", opts.Assembly)
 		}
+	}
+
+	if err := restoreLockedModules(ctx, root, cfg); err != nil {
+		return err
 	}
 
 	// Build and install any local executors declared by the project
@@ -365,15 +370,9 @@ func saveBuildRecord(root, fingerprint string, assemblies []project.AssemblyBuil
 		BuiltAt:     time.Now().UTC(),
 		Assemblies:  assemblies,
 	}
-	if err := project.SaveBuildRecord(root, fingerprint, record); err != nil {
-		return fmt.Errorf("save build record: %w", err)
+	if err := project.SaveBuildRecordAndSetCurrent(root, fingerprint, record); err != nil {
+		return fmt.Errorf("publish build record and current pointer: %w", err)
 	}
-
-	// Update the current build pointer atomically.
-	if err := project.SaveCurrentPointer(root, fingerprint); err != nil {
-		return fmt.Errorf("save current pointer: %w", err)
-	}
-
 	return nil
 }
 
@@ -615,4 +614,36 @@ func freezeProviders(ctx context.Context, cfg config.Config, resolved []executor
 		return nil, fmt.Errorf("freeze providers: %w", err)
 	}
 	return providers, nil
+}
+
+func restoreLockedModules(ctx context.Context, root string, cfg config.Config) error {
+	if len(cfg.Modules.Dependencies) == 0 {
+		return nil
+	}
+	lock, err := modulelock.ReadFile(filepath.Join(root, modulelock.FileName))
+	if err != nil {
+		return fmt.Errorf("read project Module lock: %w", err)
+	}
+	if err := modulelock.ValidateRequirements(lock, cfg.Modules.Dependencies); err != nil {
+		return fmt.Errorf("validate project Module lock: %w", err)
+	}
+	if len(cfg.Modules.Registries) == 0 {
+		return fmt.Errorf("project declares Module dependencies but configures no modules.registries; add a local registry with name and path")
+	}
+	registries := make([]*modulelock.LocalRegistry, 0, len(cfg.Modules.Registries))
+	for _, configured := range cfg.Modules.Registries {
+		registry, err := modulelock.NewLocalRegistry(configured.Name, configured.Path)
+		if err != nil {
+			return fmt.Errorf("configure Module registry %q: %w", configured.Name, err)
+		}
+		registries = append(registries, registry)
+	}
+	stateRoot := config.ProjectStateDir(root)
+	if _, err := modulelock.InstallLockedFromLocalRegistries(ctx, lock, modulelock.InstallOptions{
+		CASRoot:     filepath.Join(stateRoot, "module-cache"),
+		InstallRoot: filepath.Join(stateRoot, "modules"),
+	}, registries...); err != nil {
+		return fmt.Errorf("restore locked project Modules: %w", err)
+	}
+	return nil
 }

@@ -1,10 +1,16 @@
 package project
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/xiron-runtime/xiron/shared/runtimepin"
 )
 
 const executorsFile = "executors.json"
@@ -23,13 +29,36 @@ type ExecutorPin struct {
 	Registry string `json:"registry,omitempty"`
 
 	// Digest is the verified artifact digest recorded at install time.
-	Digest string `json:"digest,omitempty"`
+	Digest         string `json:"digest,omitempty"`
+	ArtifactDigest string `json:"artifactDigest,omitempty"`
 }
 
 // ExecutorsFile is the project-pinned executor requirement record persisted to
 // .xiron/executors.json. Pins are ordered by insertion; a type appears once.
 type ExecutorsFile struct {
 	Pins []ExecutorPin `json:"pins"`
+}
+
+// LockExecutorsFile serializes project pin read-modify-write transactions
+// across Xiron processes. The lock file is a persistent coordination object
+// and must not be removed after releasing the lock.
+func LockExecutorsFile(ctx context.Context, projectRoot string) (func(), error) {
+	if strings.TrimSpace(projectRoot) == "" {
+		return nil, fmt.Errorf("project root is required")
+	}
+	root, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project root: %w", err)
+	}
+	dir := filepath.Join(root, xironDirectory)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create .xiron directory: %w", err)
+	}
+	lock, err := runtimepin.Acquire(ctx, filepath.Join(dir, "executors.lock"), runtimepin.Exclusive)
+	if err != nil {
+		return nil, fmt.Errorf("lock project executor pins: %w", err)
+	}
+	return func() { _ = lock.Close() }, nil
 }
 
 // ExecutorsFilePath returns the path of the project's pinned-executor record
@@ -71,8 +100,41 @@ func SaveExecutorsFile(projectRoot string, file ExecutorsFile) error {
 	if err != nil {
 		return fmt.Errorf("encode pinned executors: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := writeExecutorsFileAtomically(path, data); err != nil {
 		return fmt.Errorf("write pinned executors: %w", err)
+	}
+	return nil
+}
+
+// writeExecutorsFileAtomically publishes a complete lock file or leaves the
+// previous version intact. The staged file is synced before a platform-specific atomic replacement
+// publishes it; the replacement helper also syncs the containing directory
+// where the platform supports directory synchronization.
+func writeExecutorsFileAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".executors-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := io.Copy(f, bytes.NewReader(data)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := replaceFile(tmp, path); err != nil {
+		return err
 	}
 	return nil
 }

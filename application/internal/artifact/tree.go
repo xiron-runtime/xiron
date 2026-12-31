@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,7 +109,10 @@ func openTreeFile(root *os.Root, rel string) (*os.File, os.FileInfo, error) {
 // collectTreeFiles enumerates only regular files and real directories. It
 // uses descriptors rooted at the opened directory instead of following
 // filesystem paths outside the tree.
-func collectTreeFiles(root *os.Root, dir string, files *[]treeFile) error {
+func collectTreeFiles(ctx context.Context, root *os.Root, dir string, files *[]treeFile) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	current, err := openTreeDirectory(root, dir)
 	if err != nil {
 		return err
@@ -123,6 +127,9 @@ func collectTreeFiles(root *os.Root, dir string, files *[]treeFile) error {
 	}
 
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		rel := entry.Name()
 		if dir != "." {
 			rel = filepath.Join(dir, entry.Name())
@@ -136,7 +143,7 @@ func collectTreeFiles(root *os.Root, dir string, files *[]treeFile) error {
 		case info.Mode()&os.ModeSymlink != 0:
 			return invalidTreePath(rel, "symbolic links are not allowed in a tree")
 		case info.IsDir():
-			if err := collectTreeFiles(root, rel, files); err != nil {
+			if err := collectTreeFiles(ctx, root, rel, files); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():

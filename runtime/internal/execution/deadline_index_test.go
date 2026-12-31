@@ -59,6 +59,10 @@ type noExecutionListStore struct {
 	mu     sync.Mutex
 	armed  bool
 	listed []string
+	pages  []struct {
+		prefix string
+		limit  int
+	}
 }
 
 func (s *noExecutionListStore) List(ctx context.Context, prefix string) ([]string, error) {
@@ -72,17 +76,56 @@ func (s *noExecutionListStore) List(ctx context.Context, prefix string) ([]strin
 	return s.Store.List(ctx, prefix)
 }
 
+func (s *noExecutionListStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	s.mu.Lock()
+	s.pages = append(s.pages, struct {
+		prefix string
+		limit  int
+	}{prefix: prefix, limit: limit})
+	s.mu.Unlock()
+	if lister, ok := s.Store.(storage.PrefixLister); ok {
+		return lister.ListAfter(ctx, prefix, after, limit)
+	}
+	all, err := s.Store.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, limit)
+	for _, key := range all {
+		if key > after {
+			keys = append(keys, key)
+			if len(keys) == limit {
+				break
+			}
+		}
+	}
+	return keys, nil
+}
+
 func (s *noExecutionListStore) arm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed = true
 	s.listed = nil
+	s.pages = nil
 }
 
 func (s *noExecutionListStore) prefixes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.listed...)
+}
+
+func (s *noExecutionListStore) pageCalls() []struct {
+	prefix string
+	limit  int
+} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]struct {
+		prefix string
+		limit  int
+	}(nil), s.pages...)
 }
 
 // TestExecutionDeadlineIndexTracksLifecycle covers every durable execution write
@@ -167,14 +210,60 @@ func TestExecutionDeadlineDiscoveryIsBoundedAndInstanceScoped(t *testing.T) {
 	guarded.arm()
 	assertDeadlineIDs(t, mustDueDeadlines(t, s, "inst_a", base.Add(5*time.Minute), 2), a1.ID, a2.ID)
 	assertDeadlineIDs(t, mustDueDeadlines(t, s, "inst_b", base.Add(5*time.Minute), 10), b1.ID)
-	prefixes := guarded.prefixes()
-	if len(prefixes) != 2 {
-		t.Fatalf("List prefixes = %v, want exactly two scoped reads", prefixes)
+	if prefixes := guarded.prefixes(); len(prefixes) != 0 {
+		t.Fatalf("unbounded List calls during discovery = %v, want none", prefixes)
 	}
-	for _, prefix := range prefixes {
-		if !strings.HasPrefix(prefix, "execution_deadlines/") {
-			t.Fatalf("discovery listed prefix %q, want an execution_deadlines prefix", prefix)
+	pages := guarded.pageCalls()
+	if len(pages) != 2 {
+		t.Fatalf("bounded deadline pages = %v, want exactly two scoped reads", pages)
+	}
+	for _, page := range pages {
+		if !strings.HasPrefix(page.prefix, "execution_deadlines/") || page.limit <= 0 || page.limit > 128 {
+			t.Fatalf("deadline page = %+v, want scoped prefix and page size 128", page)
 		}
+	}
+}
+
+func TestExecutionDeadlineDiscoveryPagesPastDuplicateStaleEntries(t *testing.T) {
+	ctx := context.Background()
+	raw := openTestStore(t)
+	s := NewExecutionStore(raw)
+	instanceID := shared.ID("inst_deadline_pages")
+	base := time.Date(2033, 4, 5, 6, 7, 8, 0, time.UTC)
+	const count = 300
+	var firstID shared.ID
+	for i := 0; i < count; i++ {
+		due := base.Add(time.Duration(i/3) * time.Second)
+		exec := indexedExecution(t, instanceID, &due)
+		if i == 0 {
+			firstID = exec.ID
+		}
+		if err := s.Add(ctx, exec); err != nil {
+			t.Fatalf("Add execution %d: %v", i, err)
+		}
+	}
+	// Simulate stale duplicate entries left by older writers for one execution.
+	// They must be deduplicated while the cursor continues through later pages.
+	staleBase := base.Add(-time.Hour)
+	for i := 0; i < 260; i++ {
+		key, err := storage.ExecutionDeadlineKey(string(instanceID), staleBase.Add(time.Duration(i)*time.Second), string(firstID))
+		if err != nil {
+			t.Fatalf("stale deadline key %d: %v", i, err)
+		}
+		if err := raw.Put(ctx, key, []byte(firstID)); err != nil {
+			t.Fatalf("write stale deadline key %d: %v", i, err)
+		}
+	}
+	got := mustDueDeadlines(t, s, instanceID, base.Add(time.Hour), 200)
+	if len(got) != 200 {
+		t.Fatalf("paged deadline count = %d, want 200", len(got))
+	}
+	seen := make(map[shared.ID]bool, len(got))
+	for _, id := range got {
+		if seen[id] {
+			t.Fatalf("duplicate execution ID %s in paged result", id)
+		}
+		seen[id] = true
 	}
 }
 
@@ -284,6 +373,58 @@ func TestAdoptReconcilesReStampedDeadlineAcrossRestarts(t *testing.T) {
 // finding: Adopt indexes a deadline stamped only in memory, while the durable
 // snapshot still carries none. A terminal save has no new key to write, so it
 // must remove the adopted entry using the live execution's deadline.
+func TestAdoptReconcilesLargeStaleDeadlineIndexInPages(t *testing.T) {
+	for backend, open := range indexBackends(t) {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			raw := open(t)
+			store := NewExecutionStore(raw)
+			legacy := indexedExecution(t, "inst_large_adopt", nil)
+			executionKey, err := storage.Key("executions", string(legacy.ID))
+			if err != nil {
+				t.Fatalf("execution key: %v", err)
+			}
+			data, err := marshalExecutionAt(legacy, 3)
+			if err != nil {
+				t.Fatalf("marshal legacy snapshot: %v", err)
+			}
+			if err := raw.Put(ctx, executionKey, data); err != nil {
+				t.Fatalf("write legacy snapshot: %v", err)
+			}
+			const staleCount = 260
+			staleBase := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+			for i := 0; i < staleCount; i++ {
+				staleKey, err := storage.ExecutionDeadlineKey(string(legacy.InstanceID), staleBase.Add(time.Duration(i)*time.Second), string(legacy.ID))
+				if err != nil {
+					t.Fatalf("stale deadline key %d: %v", i, err)
+				}
+				if err := raw.Put(ctx, staleKey, []byte(legacy.ID)); err != nil {
+					t.Fatalf("write stale deadline %d: %v", i, err)
+				}
+			}
+			other := indexedExecution(t, legacy.InstanceID, deadlinePtr(staleBase.Add(24*time.Hour)))
+			if err := store.Add(ctx, other); err != nil {
+				t.Fatalf("Add unrelated execution: %v", err)
+			}
+			current := staleBase.Add(48 * time.Hour)
+			legacy.SetExecutionDeadline(&current)
+			if err := store.Adopt(ctx, legacy); err != nil {
+				t.Fatalf("Adopt: %v", err)
+			}
+			prefix, err := storage.ExecutionDeadlinePrefix(string(legacy.InstanceID))
+			if err != nil {
+				t.Fatalf("deadline prefix: %v", err)
+			}
+			if got := deadlineIndexCount(t, raw, prefix, legacy.ID); got != 1 {
+				t.Fatalf("adopted execution deadline entries = %d, want exactly 1", got)
+			}
+			if got := deadlineIndexCount(t, raw, prefix, other.ID); got != 1 {
+				t.Fatalf("unrelated execution deadline entries = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func TestTerminalSaveRemovesAdoptedDeadlineIndexEntry(t *testing.T) {
 	for backend, open := range indexBackends(t) {
 		t.Run(backend, func(t *testing.T) {

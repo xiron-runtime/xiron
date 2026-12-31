@@ -51,6 +51,9 @@ func ResolveInstalled(ctx context.Context, store Store, typ, version string) (*I
 			}
 			return nil, err
 		}
+		if err := VerifyInstalled(ctx, store, installed); err != nil {
+			return nil, err
+		}
 		return installed, nil
 	}
 
@@ -112,6 +115,9 @@ func bestInstalled(ctx context.Context, store Store, typ, constraint string) (*I
 
 	for i := range installed {
 		if installed[i].Version == best {
+			if err := VerifyInstalled(ctx, store, &installed[i]); err != nil {
+				return nil, false, err
+			}
 			return &installed[i], true, nil
 		}
 	}

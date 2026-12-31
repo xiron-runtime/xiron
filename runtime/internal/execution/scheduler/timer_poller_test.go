@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -30,7 +32,7 @@ func enterDueWait(t *testing.T, h *waitHarness, sched *Scheduler, waitType execu
 // instance-scoped poller discovers by index, not by scanning the timer space.
 func indexRawWaitTimer(t *testing.T, h *waitHarness, timerKey string, due time.Time) {
 	t.Helper()
-	indexKey, err := storage.WaitDueKey(string(h.exec.InstanceID), timerKey)
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, timerKey)
 	if err != nil {
 		t.Fatalf("WaitDueKey: %v", err)
 	}
@@ -79,8 +81,8 @@ type fencingCaptureStore struct {
 	deleteOwners []string
 }
 
-func (s *fencingCaptureStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+func (s *fencingCaptureStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -97,6 +99,304 @@ func (s *fencingCaptureStore) SaveWaitTransition(ctx context.Context, req execut
 // TestPollDueTimersResumesElapsedTimer proves the basic due-timer contract: a
 // past-due timer resumes the capability, removes only its own claimed timer, and
 // leaves a discoverable dispatch intent after publishing readiness.
+type leaseLostCommitWaitStore struct {
+	WaitStore
+}
+
+func (s *leaseLostCommitWaitStore) SaveWaitTransition(context.Context, executionmodel.WaitTransitionRequest) (*executionmodel.WaitTransitionResult, error) {
+	return nil, executionmodel.ErrWaitTimerLeaseLost
+}
+
+func TestPollDueTimersPreservesTimerWhenCommitLeaseIsLost(t *testing.T) {
+	h := newWaitHarness(t)
+	base := h.waitStore
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.waitStore = &leaseLostCommitWaitStore{WaitStore: base}
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); err != nil {
+		t.Fatalf("timer was discarded: %v", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); err != nil {
+		t.Fatalf("due index was removed: %v", err)
+	}
+	if reverse, err := h.raw.Get(h.ctx, lookupKey); err != nil || string(reverse) != indexKey {
+		t.Fatalf("due reverse lookup = %q, %v; want %q", reverse, err, indexKey)
+	}
+}
+
+func TestDiscardClaimedTimerPreservesExpiredLease(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := newTimerOwnerToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := h.waitStore.ClaimWaitTimerFenced(h.ctx, key, owner, time.Millisecond, "", 0)
+	if err != nil || !claimed {
+		t.Fatalf("ClaimWaitTimerFenced = (%v, %v), want (true, nil)", claimed, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := sched.discardClaimedTimer(h.ctx, key, owner); err != nil {
+		t.Fatalf("discardClaimedTimer: %v", err)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); err != nil {
+		t.Fatalf("expired timer was deleted: %v", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); err != nil {
+		t.Fatalf("due index was removed: %v", err)
+	}
+	if reverse, err := h.raw.Get(h.ctx, lookupKey); err != nil || string(reverse) != indexKey {
+		t.Fatalf("due reverse lookup = %q, %v; want %q", reverse, err, indexKey)
+	}
+}
+
+// TestPollDueTimersReclaimsExpiredClaimAndResumes proves a timer preserved
+// after lease loss remains discoverable and can be claimed by a new poller.
+func TestPollDueTimersReclaimsExpiredClaimAndResumes(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	indexKey, err := storage.WaitDueTimeKey(string(h.exec.InstanceID), due, key)
+	if err != nil {
+		t.Fatalf("WaitDueKey: %v", err)
+	}
+	lookupKey, err := storage.WaitDueLookupKey(key)
+	if err != nil {
+		t.Fatalf("WaitDueLookupKey: %v", err)
+	}
+
+	staleOwner, err := newTimerOwnerToken()
+	if err != nil {
+		t.Fatalf("newTimerOwnerToken: %v", err)
+	}
+	claimed, err := h.waitStore.ClaimWaitTimerFenced(h.ctx, key, staleOwner, time.Millisecond, "", 0)
+	if err != nil || !claimed {
+		t.Fatalf("stale claim = (%v, %v), want (true, nil)", claimed, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+
+	ready, err := h.bus.SubscribeExecution(h.exec.ID, 8)
+	if err != nil {
+		t.Fatalf("SubscribeExecution: %v", err)
+	}
+	defer func() { _ = ready.Close() }()
+
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 1 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status = %s, want ready", state.Status)
+	}
+	if evt := expectReadyEvent(t, ready); evt.Type != event.CapabilityReady {
+		t.Fatalf("published event = %s, want %s", evt.Type, event.CapabilityReady)
+	}
+	if _, err := h.raw.GetTimer(h.ctx, key); !errors.Is(err, storage.ErrTimerNotFound) {
+		t.Fatalf("reclaimed timer lookup error = %v, want timer not found", err)
+	}
+	if _, err := h.raw.Get(h.ctx, indexKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("due index lookup error = %v, want not found", err)
+	}
+	if _, err := h.raw.Get(h.ctx, lookupKey); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reverse lookup error = %v, want not found", err)
+	}
+}
+
+type delayedExecutionRepository struct {
+	contracts.ExecutionRepository
+	delay time.Duration
+}
+
+func (r *delayedExecutionRepository) Get(ctx context.Context, id core.ID) (*executionmodel.Execution, error) {
+	timer := time.NewTimer(r.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return r.ExecutionRepository.Get(ctx, id)
+	}
+}
+
+// A wait deadline can expire while the poller is loading the execution. The
+// transition must evaluate the snapshot against fresh time, not the timestamp
+// captured before claim and storage I/O.
+type failingExecutionRepository struct {
+	contracts.ExecutionRepository
+	err error
+}
+
+func (r *failingExecutionRepository) Get(context.Context, core.ID) (*executionmodel.Execution, error) {
+	return nil, r.err
+}
+
+func TestPollDueTimersReleasesClaimAfterTransientExecutionReadFailure(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	readErr := errors.New("temporary execution read failure")
+	sched.executions = &failingExecutionRepository{ExecutionRepository: h.store, err: readErr}
+	if count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID); count != 0 || !errors.Is(err, readErr) {
+		t.Fatalf("first PollDueTimers = (%d, %v), want (0, read failure)", count, err)
+	}
+	dueTimers, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueTimers after read failure: %v", err)
+	}
+	found := false
+	for _, candidate := range dueTimers {
+		if candidate.Key == key {
+			found = true
+			if candidate.Owner != "" || !candidate.LeaseExpiresAt.IsZero() {
+				t.Fatalf("claim after transient failure = owner %q lease %s; want released", candidate.Owner, candidate.LeaseExpiresAt)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("timer missing from due set after transient read failure")
+	}
+	sched.executions = h.store
+	if count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID); err != nil || count != 1 {
+		t.Fatalf("retry PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status after retry = %s, want ready", state.Status)
+	}
+}
+
+type cancelingExecutionRepository struct {
+	contracts.ExecutionRepository
+	cancel context.CancelFunc
+	err    error
+}
+
+func (r *cancelingExecutionRepository) Get(context.Context, core.ID) (*executionmodel.Execution, error) {
+	r.cancel()
+	return nil, r.err
+}
+
+func TestPollDueTimersReleasesClaimWhenRequestIsCancelled(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	readErr := errors.New("request cancelled during execution read")
+	sched.executions = &cancelingExecutionRepository{
+		ExecutionRepository: h.store,
+		cancel:              cancel,
+		err:                 readErr,
+	}
+	if count, err := sched.PollDueTimers(ctx, h.exec.InstanceID); count != 0 || !errors.Is(err, readErr) {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, read failure)", count, err)
+	}
+
+	dueTimers, err := h.raw.DueTimers(context.Background(), time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("DueTimers after cancellation: %v", err)
+	}
+	for _, candidate := range dueTimers {
+		if candidate.Key == key {
+			if candidate.Owner != "" || !candidate.LeaseExpiresAt.IsZero() {
+				t.Fatalf("claim after cancellation = owner %q lease %s; want released", candidate.Owner, candidate.LeaseExpiresAt)
+			}
+			sched.executions = h.store
+			if count, err := sched.PollDueTimers(context.Background(), h.exec.InstanceID); err != nil || count != 1 {
+				t.Fatalf("retry after cancellation = (%d, %v), want (1, nil)", count, err)
+			}
+			return
+		}
+	}
+	t.Fatal("timer missing from due set after cancellation")
+}
+
+func TestPollDueTimersUsesFreshTimeAfterExecutionRead(t *testing.T) {
+	h := newWaitHarness(t)
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+
+	future := time.Now().UTC().Add(20 * time.Millisecond)
+	snapshot := h.exec.Snapshot()
+	state := snapshot.States["cap"]
+	state.WaitUntil = &future
+	snapshot.States["cap"] = state
+	h.exec.Restore(snapshot)
+	if err := h.store.Save(h.ctx, h.exec); err != nil {
+		t.Fatalf("persist future wait deadline: %v", err)
+	}
+
+	sched.executions = &delayedExecutionRepository{
+		ExecutionRepository: sched.executions,
+		delay:               40 * time.Millisecond,
+	}
+	ready, err := h.bus.SubscribeExecution(h.exec.ID, 8)
+	if err != nil {
+		t.Fatalf("SubscribeExecution: %v", err)
+	}
+	defer func() { _ = ready.Close() }()
+
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 1 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (1, nil)", count, err)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityReady {
+		t.Fatalf("capability status = %s, want ready after deadline elapsed during read", state.Status)
+	}
+	if evt := expectReadyEvent(t, ready); evt.Type != event.CapabilityReady {
+		t.Fatalf("published event = %s, want %s", evt.Type, event.CapabilityReady)
+	}
+}
+
 func TestPollDueTimersResumesElapsedTimer(t *testing.T) {
 	h := newWaitHarness(t)
 	capture := &fencingCaptureStore{ExecutionStore: h.store}
@@ -363,7 +663,7 @@ func (s *ownerRecordingStore) DueWaitTimersForInstance(_ context.Context, instan
 	return s.due, nil
 }
 
-func (s *ownerRecordingStore) ClaimWaitTimerFenced(_ context.Context, _, owner string, lease time.Duration, _ string, _ uint64) (bool, error) {
+func (s *ownerRecordingStore) ClaimWaitTimerExpectedFenced(_ context.Context, _, owner string, lease time.Duration, _ []byte, _ time.Time, _ string, _ uint64) (bool, error) {
 	s.owners = append(s.owners, owner)
 	s.leases = append(s.leases, lease)
 	return false, nil
@@ -379,7 +679,11 @@ func TestPollDueTimersUsesFreshOwnersAndBoundedBatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("EncodeWaitTimer: %v", err)
 		}
-		recorder.due = append(recorder.due, storage.Timer{Key: "fake_" + string(rune('a'+i)), DueAt: time.Now().UTC().Add(-time.Minute), Data: data})
+		key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", core.ID("attempt_fake_"+string(rune('a'+i))))
+		if err != nil {
+			t.Fatalf("WaitTimerKey: %v", err)
+		}
+		recorder.due = append(recorder.due, storage.Timer{Key: key, DueAt: time.Now().UTC().Add(-time.Minute), Data: data})
 	}
 	h.waitStore = recorder
 	sched := h.scheduler(t, func(s *Scheduler) { s.pollConfig.BatchSize = 2; s.pollConfig.Lease = 10 * time.Second })
@@ -549,7 +853,7 @@ type staleCleanupLeaseLossStore struct {
 	deletes int
 }
 
-func (s *staleCleanupLeaseLossStore) DeleteWaitTimerOwnedFenced(_ context.Context, _, _, _ string, _ uint64) (bool, error) {
+func (s *staleCleanupLeaseLossStore) DeleteWaitTimerOwnedBeforeFenced(_ context.Context, _, _ string, _ time.Time, _ string, _ uint64) (bool, error) {
 	s.deletes++
 	return false, nil
 }
@@ -656,8 +960,8 @@ type retryCaptureStore struct {
 	deleteOwners []string
 }
 
-func (s *retryCaptureStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+func (s *retryCaptureStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -891,7 +1195,7 @@ func (s *foreignTimerWaitStore) DueWaitTimersForInstance(context.Context, core.I
 	return []storage.Timer{s.timer}, nil
 }
 
-func (s *foreignTimerWaitStore) ClaimWaitTimerFenced(context.Context, string, string, time.Duration, string, uint64) (bool, error) {
+func (s *foreignTimerWaitStore) ClaimWaitTimerExpectedFenced(context.Context, string, string, time.Duration, []byte, time.Time, string, uint64) (bool, error) {
 	s.claimed = true
 	return false, nil
 }
@@ -904,9 +1208,13 @@ func TestPollDueTimersSkipsForeignStampedTimer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeWaitTimer: %v", err)
 	}
+	foreignKey, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", "attempt_foreign")
+	if err != nil {
+		t.Fatalf("WaitTimerKey: %v", err)
+	}
 	foreign := &foreignTimerWaitStore{
 		ExecutionStore: h.store,
-		timer:          storage.Timer{Key: "foreign", DueAt: time.Now().UTC().Add(-time.Minute), Data: data},
+		timer:          storage.Timer{Key: foreignKey, DueAt: time.Now().UTC().Add(-time.Minute), Data: data},
 	}
 	sched, err := New(h.eventBus, h.store, h.scopes, WithWaitStore(foreign, TimerPollConfig{}))
 	if err != nil {
@@ -933,8 +1241,8 @@ type staleLeaseWaitStore struct {
 	deleteOwners []string
 }
 
-func (s *staleLeaseWaitStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, _ time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
-	claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, time.Millisecond, runtimeOwnerID, revision)
+func (s *staleLeaseWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, _ time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, time.Millisecond, expectedData, expectedDueAt, runtimeOwnerID, revision)
 	if claimed {
 		s.claimOwner = owner
 	}
@@ -965,10 +1273,10 @@ type takeoverWaitStore struct {
 	claimed chan string
 }
 
-func (s *takeoverWaitStore) ClaimWaitTimerFenced(ctx context.Context, key, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) (bool, error) {
+func (s *takeoverWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		claimed, err := s.ExecutionStore.ClaimWaitTimerFenced(ctx, key, owner, lease, runtimeOwnerID, revision)
+		claimed, err := s.ExecutionStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
 		if err != nil || claimed {
 			if claimed {
 				select {
@@ -1141,5 +1449,115 @@ func TestTwoPollersWithStaleTimerLeaseCommitOneResume(t *testing.T) {
 	}
 	if intents[0].CapabilityID != "cap" || intents[0].AttemptID != secondExec.AttemptID {
 		t.Fatalf("dispatch intent = %+v, want cap at resumed attempt %q", intents[0], secondExec.AttemptID)
+	}
+}
+
+type replacingBeforeClaimWaitStore struct {
+	WaitStore
+	raw              storage.Store
+	timerKey         string
+	replacement      []byte
+	dueAt            time.Time
+	replacementDueAt time.Time
+	claimed          bool
+}
+
+func (s *replacingBeforeClaimWaitStore) ClaimWaitTimerExpectedFenced(ctx context.Context, key, owner string, lease time.Duration, expectedData []byte, expectedDueAt time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	if key == s.timerKey {
+		dueAt := s.replacementDueAt
+		if dueAt.IsZero() {
+			dueAt = s.dueAt
+		}
+		if err := s.raw.PutTimer(ctx, key, dueAt, s.replacement); err != nil {
+			return false, err
+		}
+	}
+	claimed, err := s.WaitStore.ClaimWaitTimerExpectedFenced(ctx, key, owner, lease, expectedData, expectedDueAt, runtimeOwnerID, revision)
+	s.claimed = claimed
+	return claimed, err
+}
+
+func TestPollDueTimersDoesNotClaimReplacementTimerGeneration(t *testing.T) {
+	h := newWaitHarness(t)
+	base := h.waitStore
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := executionmodel.EncodeWaitTimer(executionmodel.WaitTimerPayload{
+		ExecutionID: h.exec.ID, CapabilityID: "cap", AttemptID: h.exec.AttemptID,
+		WaitType: executionmodel.WaitTypeDeadline,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := &replacingBeforeClaimWaitStore{
+		WaitStore: base, raw: h.raw, timerKey: key, replacement: replacement, dueAt: due,
+	}
+	sched.waitStore = wrapper
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil) after generation replacement", count, err)
+	}
+	if wrapper.claimed {
+		t.Fatal("poller claimed a replacement timer using the stale discovered payload")
+	}
+	current, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil {
+		t.Fatalf("replacement timer was removed: %v", err)
+	}
+	if !bytes.Equal(current, replacement) {
+		t.Fatalf("timer payload = %q, want replacement %q (original %q)", current, replacement, original)
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
+	}
+}
+
+func TestPollDueTimersDoesNotClaimRescheduledTimerWithSamePayload(t *testing.T) {
+	h := newWaitHarness(t)
+	base := h.waitStore
+	sched := h.scheduler(t)
+	due := time.Now().UTC().Add(-time.Minute)
+	enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+	key, err := executionmodel.WaitTimerKey(h.exec.ID, "cap", h.exec.AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := h.raw.GetTimer(h.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rescheduled := due.Add(time.Hour)
+	wrapper := &replacingBeforeClaimWaitStore{
+		WaitStore: base, raw: h.raw, timerKey: key, replacement: original,
+		dueAt: due, replacementDueAt: rescheduled,
+	}
+	sched.waitStore = wrapper
+	count, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+	if err != nil || count != 0 {
+		t.Fatalf("PollDueTimers = (%d, %v), want (0, nil) after deadline replacement", count, err)
+	}
+	if wrapper.claimed {
+		t.Fatal("poller claimed a rescheduled timer using the stale due time")
+	}
+	current, err := h.raw.DueTimers(h.ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, timer := range current {
+		if timer.Key == key {
+			t.Fatalf("rescheduled timer remained due: %+v", timer)
+		}
+	}
+	if state := h.exec.CapabilityState("cap"); state.Status != executionmodel.CapabilityWaiting {
+		t.Fatalf("capability status = %s, want waiting", state.Status)
 	}
 }

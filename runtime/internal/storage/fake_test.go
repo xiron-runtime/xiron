@@ -351,6 +351,15 @@ func (t *fakeTx) DeleteTimerOwned(ctx context.Context, timerKey string, owner st
 	return true, nil
 }
 
+func (t *fakeTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	rec, ok := t.store.timers[timerKey]
+	if !ok || rec.Owner != owner || rec.LeaseExpiresAt.IsZero() || !rec.LeaseExpiresAt.After(now) {
+		return false, nil
+	}
+	delete(t.store.timers, timerKey)
+	return true, nil
+}
+
 func (t *fakeTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	keys := make([]string, 0)
 	for k := range t.store.timers {
@@ -360,6 +369,14 @@ func (t *fakeTx) ListTimers(ctx context.Context, prefix string) ([]string, error
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+func (t *fakeTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
+	rec, ok := t.store.timers[timerKey]
+	if !ok || !rec.DueAt.Equal(dueAt) || !bytes.Equal(rec.Data, data) {
+		return false, nil
+	}
+	return claimFakeTimer(t.store.timers, timerKey, owner, lease, time.Now())
 }
 
 func (t *fakeTx) ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error) {

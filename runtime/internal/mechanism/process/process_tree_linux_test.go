@@ -238,7 +238,7 @@ func TestAbruptParentExitDoesNotTerminateWorkerProcessGroup(t *testing.T) {
 
 	// setsid gives the worker a process group and session independent of the
 	// parent shell. The parent shell publishes both PIDs before waiting.
-	script := "setsid /bin/sh -c 'sleep 60 & child=$!; printf \"%s\\n\" \"$child\" > \"$DESCENDANT_PID_FILE\"; wait' & worker=$!; printf \"%s\\n\" \"$worker\" > \"$WORKER_PID_FILE\"; wait"
+	script := `setsid /bin/sh -c 'sleep 60 & child=$!; printf "%s\\n" "$child" > "$DESCENDANT_PID_FILE.tmp"; mv "$DESCENDANT_PID_FILE.tmp" "$DESCENDANT_PID_FILE"; wait' & worker=$!; printf "%s\\n" "$worker" > "$WORKER_PID_FILE.tmp"; mv "$WORKER_PID_FILE.tmp" "$WORKER_PID_FILE"; wait`
 	parent := exec.CommandContext(context.Background(), "/bin/sh", "-c", script)
 	parent.Env = append(os.Environ(),
 		"WORKER_PID_FILE="+workerPIDFile,

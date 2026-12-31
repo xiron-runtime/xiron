@@ -118,13 +118,46 @@ type KV = Tx
 type TimerTx interface {
 	Tx
 	GetTimer(ctx context.Context, timerKey string) ([]byte, error)
+	ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error)
 	PutTimer(ctx context.Context, timerKey string, dueAt time.Time, data []byte) error
 	DeleteTimer(ctx context.Context, timerKey string) error
 	DeleteTimerOwned(ctx context.Context, timerKey string, owner string) (bool, error)
+	// DeleteTimerOwnedBefore rejects a claimant whose lease has expired, even
+	// when no other worker has reclaimed the timer yet.
+	DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error)
 	ListTimers(ctx context.Context, prefix string) ([]string, error)
 	ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error)
 	RenewTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error)
 	DueTimers(ctx context.Context, now time.Time, limit int) ([]Timer, error)
+}
+
+// PrefixLister is an optional ordered, bounded key scan. After is exclusive; an empty
+// cursor starts at the first key. Backends should apply the limit in the storage
+// query rather than materializing the full prefix, allowing callers to page large
+// ordered namespaces without unbounded result sets.
+type PrefixLister interface {
+	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
+// TxPrefixLister provides bounded ordered scans inside a KV transaction. After is
+// exclusive; an empty cursor starts at the first key. Backends apply the limit in
+// the storage query so transactional cleanup can page large namespaces safely.
+type TxPrefixLister interface {
+	ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
+// TimerPrefixLister provides bounded ordered scans inside a timer transaction.
+// It lets terminal cleanup delete large timer sets without materializing every key.
+type TimerPrefixLister interface {
+	ListTimersAfter(ctx context.Context, prefix, after string, limit int) ([]string, error)
+}
+
+// TimerClaimReleaser is an optional transactional capability implemented by
+// timer backends that can relinquish a still-live claim without deleting the
+// timer. It is intentionally separate from TimerTx so third-party timer
+// implementations are not forced to implement recovery-only behavior.
+type TimerClaimReleaser interface {
+	ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error)
 }
 
 // Timer is a durable timer record. It is returned by DueTimers and used by

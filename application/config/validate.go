@@ -86,6 +86,10 @@ var (
 			path:   "assemblies",
 			reason: "assembly declarations are project configuration; set them in xiron.config.*",
 		},
+		{
+			path:   "modules",
+			reason: "Module dependencies are project configuration; set them in xiron.config.*",
+		},
 	}
 )
 

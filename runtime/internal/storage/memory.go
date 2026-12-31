@@ -147,6 +147,35 @@ func (s *MemoryStore) List(ctx context.Context, prefix string) ([]string, error)
 	return keys, nil
 }
 
+func (s *MemoryStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := s.guard(); err != nil {
+		return nil, err
+	}
+	if err := s.gate.BeginRead(); err != nil {
+		return nil, err
+	}
+	defer s.gate.EndRead()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keys := make([]string, 0)
+	for key := range s.data {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
+}
+
 func (s *MemoryStore) Ping(ctx context.Context) error {
 	if err := s.guard(); err != nil {
 		return err
@@ -186,9 +215,9 @@ func (s *MemoryStore) WithTx(ctx context.Context, fn func(Tx) error) error {
 		rolledBack = true
 	}
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			rollback()
-			panic(recover())
+			panic(recovered)
 		}
 	}()
 	if err := fn(memoryTx{store: s}); err != nil {
@@ -232,9 +261,9 @@ func (s *MemoryStore) WithTimer(ctx context.Context, fn func(TimerTx) error) err
 		rolledBack = true
 	}
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
 			rollback()
-			panic(recover())
+			panic(recovered)
 		}
 	}()
 	if err := fn(memoryTimerTx{store: s}); err != nil {
@@ -502,6 +531,26 @@ func (t memoryTx) List(ctx context.Context, prefix string) ([]string, error) {
 	return keys, nil
 }
 
+func (t memoryTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	keys := make([]string, 0, limit)
+	for key := range t.store.data {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
+}
+
 // memoryTimerTx operates on the store maps while WithTimer holds the data lock.
 type memoryTimerTx struct {
 	store *MemoryStore
@@ -563,6 +612,46 @@ func (t memoryTimerTx) List(ctx context.Context, prefix string) ([]string, error
 	return keys, nil
 }
 
+func (t memoryTimerTx) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	keys := make([]string, 0, limit)
+	for key := range t.store.data {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
+}
+
+func (t memoryTimerTx) ClaimTimerExpected(ctx context.Context, timerKey, owner string, lease time.Duration, dueAt time.Time, data []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
+	if lease <= 0 {
+		return false, fmt.Errorf("timer lease must be positive")
+	}
+	if dueAt.IsZero() || len(data) == 0 {
+		return false, fmt.Errorf("expected timer due time and payload are required")
+	}
+	entry, ok := t.store.timers[timerKey]
+	if !ok || !entry.DueAt.Equal(dueAt) || !bytes.Equal(entry.Data, data) {
+		return false, nil
+	}
+	return claimTimerLocked(t.store.timers, timerKey, owner, lease, time.Now())
+}
+
 func (t memoryTimerTx) GetTimer(ctx context.Context, timerKey string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -596,11 +685,67 @@ func (t memoryTimerTx) DeleteTimerOwned(ctx context.Context, timerKey string, ow
 	return deleteTimerOwnedLocked(t.store.timers, timerKey, owner)
 }
 
+func (t memoryTimerTx) DeleteTimerOwnedBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
+	entry, ok := t.store.timers[timerKey]
+	if !ok || entry.Owner != owner || !leaseLive(entry, now) {
+		return false, nil
+	}
+	delete(t.store.timers, timerKey)
+	return true, nil
+}
+
+// ReleaseTimerClaimBefore relinquishes a live claim without deleting its timer.
+func (t memoryTimerTx) ReleaseTimerClaimBefore(ctx context.Context, timerKey, owner string, now time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, ErrTimerOwnerEmpty
+	}
+	if now.IsZero() {
+		return false, fmt.Errorf("timer lease-check time is required")
+	}
+	entry, ok := t.store.timers[timerKey]
+	if !ok || entry.Owner != owner || !leaseLive(entry, now) {
+		return false, nil
+	}
+	entry.Owner = ""
+	entry.LeaseExpiresAt = time.Time{}
+	t.store.timers[timerKey] = entry
+	return true, nil
+}
+
 func (t memoryTimerTx) ListTimers(ctx context.Context, prefix string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return listTimerKeysLocked(t.store.timers, prefix), nil
+}
+
+func (t memoryTimerTx) ListTimersAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		return []string{}, nil
+	}
+	keys := make([]string, 0, limit)
+	for key := range t.store.timers {
+		if strings.HasPrefix(key, prefix) && key > after {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > limit {
+		keys = keys[:limit]
+	}
+	return keys, nil
 }
 
 func (t memoryTimerTx) ClaimTimer(ctx context.Context, timerKey string, owner string, lease time.Duration) (bool, error) {

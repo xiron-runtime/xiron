@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/shared/runtimepin"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 )
@@ -38,8 +39,52 @@ func (s *FileassemblyStore) Root() string {
 	return s.root
 }
 
-// InstalledDir returns the final installed directory for an exact
-// (type, version, digest). The directory may not exist yet.
+// VerifyInstalled re-hashes a generation under a shared pin before it is reused.
+func (s *FileassemblyStore) VerifyInstalled(ctx context.Context, installed *executor.Installed) error {
+	if installed == nil {
+		return fmt.Errorf("%w: installed executor is nil", executor.ErrNotFound)
+	}
+	expected, err := s.installedDir(installed.Type, installed.Version, installed.Digest)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(installed.RootDir) != filepath.Clean(expected) {
+		return fmt.Errorf("%w: installed executor path does not match its content identity", executor.ErrManifestInvalid)
+	}
+	pin, err := s.AcquireGenerationPin(ctx, installed.Type, installed.Version, installed.Digest, runtimepin.Shared)
+	if err != nil {
+		return fmt.Errorf("pin installed executor %s@%s: %w", installed.Type, installed.Version, err)
+	}
+	defer pin.Close()
+	info, err := os.Lstat(expected)
+	if err != nil {
+		return fmt.Errorf("inspect installed executor %s@%s: %w", installed.Type, installed.Version, err)
+	}
+	if isPathSymlinkOrReparse(expected, info) || !info.IsDir() {
+		return fmt.Errorf("%w: installed executor root is not a regular directory", executor.ErrManifestInvalid)
+	}
+	recordPath := filepath.Join(expected, executorrt.InstallFile)
+	recordInfo, err := os.Lstat(recordPath)
+	if err != nil || isPathSymlinkOrReparse(recordPath, recordInfo) || !recordInfo.Mode().IsRegular() {
+		return fmt.Errorf("%w: installed executor record is not a regular file", executor.ErrManifestInvalid)
+	}
+	record, err := executor.ReadInstallRecord(recordPath)
+	if err != nil {
+		return fmt.Errorf("read installed executor record: %w", err)
+	}
+	if record.Type != installed.Type || record.Version != installed.Version || record.Digest != installed.Digest {
+		return fmt.Errorf("%w: installed executor record identity mismatch", executor.ErrManifestInvalid)
+	}
+	actual, err := artifact.DigestTreeExcluding(expected, executorrt.InstallFile)
+	if err != nil {
+		return fmt.Errorf("hash installed executor %s@%s: %w", installed.Type, installed.Version, err)
+	}
+	if actual != installed.Digest {
+		return fmt.Errorf("%w: installed executor %s@%s has digest %s but content hashes to %s", executor.ErrIntegrityConflict, installed.Type, installed.Version, installed.Digest, actual)
+	}
+	return nil
+}
+
 func (s *FileassemblyStore) InstalledDir(typ, version, digest string) (string, error) {
 	return s.installedDir(typ, version, digest)
 }
@@ -123,6 +168,13 @@ func (s *FileassemblyStore) commit(ctx context.Context, stage, typ, version, dig
 		switch {
 		case currentErr == nil:
 			if current.Digest == digest {
+				currentRecord, err := executor.ReadInstallRecord(filepath.Join(current.RootDir, executorrt.InstallFile))
+				if err != nil {
+					return err
+				}
+				if err := s.registerArchiveReference(currentRecord); err != nil {
+					return fmt.Errorf("register installed executor archive root: %w", err)
+				}
 				installed = current
 				return executor.ErrAlreadyInstalled
 			}
@@ -194,6 +246,13 @@ func (s *FileassemblyStore) commit(ctx context.Context, stage, typ, version, dig
 			candidate = existing.Installed()
 		}
 
+		committedRecord, err := executor.ReadInstallRecord(filepath.Join(final, executorrt.InstallFile))
+		if err != nil {
+			return fmt.Errorf("read committed executor install record: %w", err)
+		}
+		if err := s.registerArchiveReference(committedRecord); err != nil {
+			return fmt.Errorf("register executor archive root before activation: %w", err)
+		}
 		if err := writeActiveInstall(versionDir, digest); err != nil {
 			if errors.Is(currentErr, executor.ErrNotFound) {
 				_ = os.RemoveAll(final)
@@ -426,6 +485,30 @@ func (s *FileassemblyStore) walkInstallDirs(root string) []string {
 	return out
 }
 
+// registerArchiveReference roots the immutable archive before its executor
+// generation is activated. A failed later activation can leave a conservative
+// dangling root, but cannot expose an unrooted installed generation.
+func (s *FileassemblyStore) registerArchiveReference(record *executor.InstallRecord) error {
+	if record == nil || record.ArtifactDigest == "" {
+		return nil
+	}
+	cache, err := artifact.NewFileCAS(filepath.Join(s.root, ".objects", "archives"))
+	if err != nil {
+		return err
+	}
+	if _, found, err := cache.Lookup(context.Background(), record.ArtifactDigest); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("archive object %s is missing from the executor cache", record.ArtifactDigest)
+	}
+	catalog, err := artifact.NewReferenceCatalog(filepath.Join(s.root, ".objects", "references"))
+	if err != nil {
+		return err
+	}
+	owner := "executor/" + record.Type + "/" + record.Version + "/" + record.Digest
+	return catalog.Register(context.Background(), artifact.ReferenceGlobalInstall, owner, record.ArtifactDigest)
+}
+
 // Remove deletes an installed version and all retained content-addressed
 // generations. Replacement switches active.json and deliberately retains old
 // generations for readers that already resolved them.
@@ -461,6 +544,7 @@ func (s *FileassemblyStore) Remove(ctx context.Context, typ, version string) err
 			return fmt.Errorf("enumerate executor generations: %w", err)
 		}
 		pins := make([]*runtimepin.Lock, 0, len(entries))
+		archiveReferences := make([]struct{ owner, digest string }, 0, len(entries))
 		defer func() {
 			for i := len(pins) - 1; i >= 0; i-- {
 				_ = pins[i].Close()
@@ -482,9 +566,35 @@ func (s *FileassemblyStore) Remove(ctx context.Context, typ, version string) err
 				return fmt.Errorf("generation %s is still in use or could not be pinned: %w", digest, err)
 			}
 			pins = append(pins, pin)
+			recordPath := filepath.Join(versionDir, entry.Name(), executorrt.InstallFile)
+			recordInfo, statErr := os.Lstat(recordPath)
+			if statErr != nil || isPathSymlinkOrReparse(recordPath, recordInfo) || !recordInfo.Mode().IsRegular() {
+				return fmt.Errorf("%w: generation %s has an unsafe install record", executor.ErrManifestInvalid, digest)
+			}
+			record, readErr := executor.ReadInstallRecord(recordPath)
+			if readErr != nil {
+				return fmt.Errorf("read generation %s install record: %w", digest, readErr)
+			}
+			if record.Type != typ || record.Version != version || record.Digest != digest {
+				return fmt.Errorf("%w: generation %s install record identity mismatch", executor.ErrManifestInvalid, digest)
+			}
+			if record.ArtifactDigest != "" {
+				archiveReferences = append(archiveReferences, struct{ owner, digest string }{"executor/" + typ + "/" + version + "/" + digest, record.ArtifactDigest})
+			}
 		}
 		if err := os.RemoveAll(versionDir); err != nil {
 			return fmt.Errorf("remove executor %s@%s: %w", typ, version, err)
+		}
+		if len(archiveReferences) > 0 {
+			catalog, err := artifact.NewReferenceCatalog(filepath.Join(s.root, ".objects", "references"))
+			if err != nil {
+				return err
+			}
+			for _, ref := range archiveReferences {
+				if err := catalog.Remove(ctx, artifact.ReferenceGlobalInstall, ref.owner, ref.digest); err != nil {
+					return fmt.Errorf("release executor archive root %s: %w", ref.owner, err)
+				}
+			}
 		}
 		return nil
 	})

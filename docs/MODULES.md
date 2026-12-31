@@ -104,7 +104,19 @@ permissions:
 
 The old top-level `builtins` configuration name is replaced by `permissions`. Built-in operations remain part of Xiron's built-in capability catalog; `permissions` describes the access the project grants those host operations, rather than treating the operations themselves as configuration entities. Resource ceilings such as default timeout and worker limits belong under `runtime`, not `permissions`.
 
+The build pipeline restores declared dependencies from the exact lock before Assembly compilation. Each dependency must have a matching lock entry whose exact version satisfies its declared constraint. Configure local package archives under `modules.registries`; project build currently supports local package registries and fails closed for unsupported remote sources.
+
 From the project root, `xiron build` is the normal entry point. It discovers Assembly imports and local Modules, generates TypeScript schemas, builds required local Module targets, packages and verifies local artifacts, restores exact locked remote dependencies, generates Module facades and compiles all Assemblies. It preserves compatible existing lock selections; it does not silently upgrade to the newest Registry release. `xiron module add/install/build/pack/verify` remain available for explicit dependency management, publishing and debugging but are not mandatory steps in the project workflow. A Registry dependency still needs a declared version constraint in `modules.dependencies`; `xiron module add` is simply the CLI helper that writes that declaration/lock entry.
+
+### 2.1.1 Explicit offline lock restoration
+
+The current CLI exposes the first lockfile restore path as:
+
+```sh
+xiron module install --registry workspace=./modules-registry
+```
+
+The command reads `xiron.modules.lock` from the project root, resolves each locked archive only from the named local registry, verifies archive/manifest/Executor digests, and installs dependencies before dependants under `.xiron/modules`. Its verified archive cache is stored under `.xiron/module-cache`. Repeat `--registry name=path` for every local registry referenced by the lock. Remote lock sources fail explicitly; this command does not resolve, upgrade, or rewrite the lockfile. A custom lockfile can be selected with `--lock`.
 
 ### 2.2 One Module manifest, two serializations
 

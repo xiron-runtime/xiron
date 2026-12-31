@@ -411,3 +411,16 @@ transfer wrapper, and confirms exclusive acquisition remains blocked. Releasing
 the SDK's retained descriptor then allows exclusive acquisition. This verifies
 the kernel lock's lifetime under the SDK owner. It remains a direct-worker
 guarantee and does not cover descendants or make GC eligible.
+
+
+## Implementation note — verified archive object cache (2026-12-26)
+
+The application artifact layer now includes a file CAS for downloaded package payloads:
+
+- Objects are keyed by the canonical SHA-256 of the downloaded file bytes, independently of Executor or provider name/version.
+- Publication uses a per-digest persistent cross-process exclusive lock, a same-filesystem staging file, a content re-check, and atomic rename.
+- Cache lookup re-hashes the object. Corrupt or unsafe object entries are quarantined and are never returned as hits.
+- Executor and provider installers consult the cache before downloading when the source supplies an expected SHA-256. A verified hit avoids a second download; Executor staging links the cached bytes into its transport staging path.
+- The archive object digest remains distinct from the installed Executor/provider tree digest and from any Module archive/manifest/schema digest.
+
+This is an archive-byte cache scoped to each installer store root, not yet the machine-wide shared Module/Executor CAS/catalog described in this ADR. It does not provide Module package storage, global reference metadata, inventory, or garbage collection. No destructive GC is enabled. Executor generation GC remains gated on the process-containment evidence above; this archive cache currently retains objects indefinitely.

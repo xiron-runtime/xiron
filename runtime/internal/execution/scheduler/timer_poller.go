@@ -69,6 +69,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	if err != nil {
 		return 0, fmt.Errorf("decode wait timer %s: %w", timer.Key, err)
 	}
+	if err := executionmodel.ValidateWaitTimerIdentity(timer.Key, payload); err != nil {
+		return 0, fmt.Errorf("validate wait timer %s ownership: %w", timer.Key, err)
+	}
 	// The store stamps the instance on every timer it writes through a wait
 	// transition. A stamped timer from another instance must never be claimed,
 	// even if a stale index entry places it in this instance's candidate set;
@@ -89,7 +92,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return 0, err
 	}
 	runtimeOwnerID, revision := s.runtimeOwnerFence()
-	claimed, err := s.waitStore.ClaimWaitTimerFenced(ctx, timer.Key, owner, s.pollConfig.Lease, runtimeOwnerID, revision)
+	claimed, err := s.waitStore.ClaimWaitTimerExpectedFenced(
+		ctx, timer.Key, owner, s.pollConfig.Lease, timer.Data, timer.DueAt, runtimeOwnerID, revision,
+	)
 	if err != nil {
 		return 0, fmt.Errorf("claim wait timer %s: %w", timer.Key, err)
 	}
@@ -104,7 +109,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("renew wait timer %s: %w", timer.Key, err)
+		return 0, errors.Join(fmt.Errorf("renew wait timer %s: %w", timer.Key, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 
 	execution, err := s.executions.Get(ctx, payload.ExecutionID)
@@ -115,7 +120,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return 0, s.discardClaimedTimer(ctx, timer.Key, owner)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("load execution %s: %w", payload.ExecutionID, err)
+		return 0, errors.Join(fmt.Errorf("load execution %s: %w", payload.ExecutionID, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 	if execution.IsTerminal() {
 		// A terminal execution's timers belong to its own transition, so one that
@@ -132,6 +137,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 	}
 	var outcome dueTimerOutcome
 	err = execution.RunTransition(func() error {
+		// Evaluate deadlines at the transition boundary: discovery, claim renewal,
+		// and execution loading can all take long enough for a deadline to elapse.
+		transitionNow := time.Now().UTC()
 		state := execution.CapabilityState(payload.CapabilityID)
 		if state.Status != executionmodel.CapabilityWaiting && state.Status != executionmodel.CapabilityRetryWait {
 			// The capability is no longer waiting, so this timer can never wake it.
@@ -150,14 +158,14 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 			if state.NextAttemptAt == nil {
 				return s.discardClaimedTimer(ctx, timer.Key, owner)
 			}
-			if state.NextAttemptAt.After(now) {
+			if state.NextAttemptAt.After(transitionNow) {
 				slog.Warn("due wait timer belongs to a retry whose next attempt is in the future; leaving timer intact",
 					slog.String("execution_id", string(payload.ExecutionID)),
 					slog.String("capability_id", string(payload.CapabilityID)),
 					slog.String("timer", timer.Key),
 					slog.Time("next_attempt_at", *state.NextAttemptAt),
 				)
-				return nil
+				return s.releaseClaimedTimer(ctx, timer.Key, owner)
 			}
 			if err := execution.ResumeRetryWait(payload.CapabilityID); err != nil {
 				return err
@@ -170,7 +178,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				// The wait has no deadline, so no timer should exist; this one is stale.
 				return s.discardClaimedTimer(ctx, timer.Key, owner)
 			}
-			if state.WaitUntil.After(now) {
+			if state.WaitUntil.After(transitionNow) {
 				// The snapshot still needs a timer for a future deadline, and this
 				// entry cannot be proven to be a different, stale one. Deleting it
 				// would strip the wait of the timer it still needs, so leave it in
@@ -182,7 +190,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 					slog.Time("timer_due", timer.DueAt),
 					slog.Time("snapshot_wait_until", *state.WaitUntil),
 				)
-				return nil
+				return s.releaseClaimedTimer(ctx, timer.Key, owner)
 			}
 			switch state.WaitType {
 			case executionmodel.WaitTypeTimer, executionmodel.WaitTypeDeadline:
@@ -192,7 +200,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				publish = func() error { return s.publishReady(ctx, execution, payload.CapabilityID) }
 				needsIntent = true
 			case executionmodel.WaitTypeSignal:
-				policy, err := execution.ExpireWait(payload.CapabilityID, now)
+				policy, err := execution.ExpireWait(payload.CapabilityID, transitionNow)
 				if err != nil {
 					return err
 				}
@@ -265,7 +273,9 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 				)
 			}
 			if errors.Is(commitErr, executionmodel.ErrWaitTimerLeaseLost) {
-				return s.discardClaimedTimer(ctx, timer.Key, owner)
+				// The lease fence rejected this transition. Leave the timer indexed
+				// for a new claimant; owner-only cleanup could delete an expired claim.
+				return nil
 			}
 			return fmt.Errorf("commit due wait timer %s: %w", timer.Key, commitErr)
 		}
@@ -280,7 +290,10 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
+			return 0, err
+		}
+		return 0, errors.Join(err, s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 	if outcome.publish != nil {
 		if err := outcome.publish(); err != nil {
@@ -288,6 +301,29 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		}
 	}
 	return outcome.processed, nil
+}
+
+// releaseClaimedTimer makes a still-live timer immediately available after
+// transient processing failures. The storage operation preserves timer data and
+// discovery indexes, and rejects expired or replaced owners.
+func (s *Scheduler) releaseClaimedTimer(ctx context.Context, key, owner string) error {
+	runtimeOwnerID, revision := s.runtimeOwnerFence()
+	releaser, ok := s.waitStore.(interface {
+		ReleaseWaitTimerClaimBeforeFenced(context.Context, string, string, time.Time, string, uint64) (bool, error)
+	})
+	if !ok {
+		return fmt.Errorf("wait store does not support fenced timer claim release")
+	}
+	// Cleanup must still be possible when the poll request is cancelled: using
+	// its context here would strand the claim until lease expiry. Detach
+	// cancellation but bound the storage operation so shutdown cannot hang.
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := releaser.ReleaseWaitTimerClaimBeforeFenced(releaseCtx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
+	if err != nil {
+		return fmt.Errorf("release claimed wait timer %s: %w", key, err)
+	}
+	return nil
 }
 
 // discardClaimedTimer removes a timer the poller claimed but can no longer use:
@@ -298,7 +334,8 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 // error.
 func (s *Scheduler) discardClaimedTimer(ctx context.Context, key, owner string) error {
 	runtimeOwnerID, revision := s.runtimeOwnerFence()
-	if _, err := s.waitStore.DeleteWaitTimerOwnedFenced(ctx, key, owner, runtimeOwnerID, revision); err != nil {
+	_, err := s.waitStore.DeleteWaitTimerOwnedBeforeFenced(ctx, key, owner, time.Now().UTC(), runtimeOwnerID, revision)
+	if err != nil {
 		return fmt.Errorf("discard claimed wait timer %s: %w", key, err)
 	}
 	return nil

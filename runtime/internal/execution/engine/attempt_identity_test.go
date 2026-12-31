@@ -28,6 +28,10 @@ func (c *identityClaimCommitter) SaveTransition(_ context.Context, _ *exec.Execu
 	return nil
 }
 
+func (c *identityClaimCommitter) SaveClaimedTransition(context.Context, *exec.Execution, core.ID, core.ID, string, string, uint64) error {
+	return nil
+}
+
 func (c *identityClaimCommitter) ClaimDispatchIntent(_ context.Context, intent *exec.DispatchIntent, _ string, _ time.Duration) (*exec.DispatchIntent, bool, error) {
 	c.mu.Lock()
 	c.claimed = append(c.claimed, intent.AttemptID)
@@ -47,6 +51,10 @@ func (c *identityClaimCommitter) CompleteDispatchIntent(_ context.Context, _, _,
 }
 
 func (c *identityClaimCommitter) ClaimFencingByOwner(context.Context, string) error {
+	return nil
+}
+
+func (c *identityClaimCommitter) RenewDispatchIntent(context.Context, core.ID, core.ID, core.ID, string, time.Duration) error {
 	return nil
 }
 
@@ -167,7 +175,7 @@ func TestEngineAttemptIdentityCapturedUnderConcurrentRotation(t *testing.T) {
 	}
 
 	for i := 0; i < 100; i++ {
-		release, claimed, err := engineInstance.claimDispatch(ctx, execution, capabilityID, invocation{})
+		_, release, claimed, err := engineInstance.claimDispatch(ctx, execution, capabilityID, invocation{})
 		if err != nil || !claimed {
 			t.Fatalf("claimDispatch #%d = (claimed %v, err %v), want a claim", i, claimed, err)
 		}

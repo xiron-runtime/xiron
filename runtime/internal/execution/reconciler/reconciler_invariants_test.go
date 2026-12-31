@@ -134,11 +134,11 @@ func TestReconcileStopsBatchOnForeignExecutionMismatch(t *testing.T) {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	_, releases, operations, completes := claimer.snapshot()
-	if len(releases) != 0 || completes != 0 {
-		t.Fatalf("release/complete = (%d,%d), want (0,0)", len(releases), completes)
+	if len(releases) != 1 || releases[0].executionID == foreignIntent.ExecutionID || completes != 0 {
+		t.Fatalf("released claims/completes = (%+v,%d), want only the independently verified owned tail released", releases, completes)
 	}
-	if len(operations) != 1 || operations[0] != "claim" {
-		t.Fatalf("operations = %v, want claim only", operations)
+	if len(operations) != 2 || operations[0] != "claim" || operations[1] != "release" {
+		t.Fatalf("operations = %v, want claim followed by owned-tail cleanup", operations)
 	}
 	events, busOperations := bus.snapshot()
 	if len(events) != 0 || len(busOperations) != 0 {
@@ -146,10 +146,21 @@ func TestReconcileStopsBatchOnForeignExecutionMismatch(t *testing.T) {
 	}
 	claimer.mu.Lock()
 	defer claimer.mu.Unlock()
+	foreignStillClaimed := false
+	ownedTailReleased := false
 	for _, intent := range claimer.ready {
-		if intent.Owner == "" {
-			t.Fatalf("foreign mismatch released intent %+v", intent)
+		if intent.ExecutionID == foreignIntent.ExecutionID {
+			foreignStillClaimed = intent.Owner != "" && intent.LeaseExpiresAt != nil
 		}
+		if intent.ExecutionID != foreignIntent.ExecutionID {
+			ownedTailReleased = intent.Owner == "" && intent.LeaseExpiresAt == nil
+		}
+	}
+	if !foreignStillClaimed {
+		t.Fatal("foreign mismatch released or altered the foreign claim")
+	}
+	if !ownedTailReleased {
+		t.Fatal("independently verified owned tail claim was not released")
 	}
 }
 
@@ -168,28 +179,29 @@ func TestReconcileLookupFailureReleasesAndContinues(t *testing.T) {
 	if err := r.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	// The first release is failed-lookup cleanup; the second fences the healthy
-	// intent immediately before its announcement.
-	want := []string{"claim", "release", "release", "publish"}
+	// The failed lookup cannot prove ownership, so its claim remains leased.
+	// The healthy intent is independently verified, released, and published.
+	want := []string{"claim", "release", "publish"}
 	if got := log.snapshot(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operation order = %v, want %v", got, want)
 	}
 	_, releases, _, completes := claimer.snapshot()
-	if len(releases) != 2 || releases[0].executionID != failedIntent.ExecutionID || completes != 0 {
-		t.Fatalf("releases/completes = (%+v, %d), want only the failed lookup released", releases, completes)
+	if len(releases) != 1 || releases[0].executionID != secondExec.ID || completes != 0 {
+		t.Fatalf("releases/completes = (%+v, %d), want only the verified healthy intent released", releases, completes)
 	}
 	events, _ := bus.snapshot()
 	if len(events) != 1 || events[0].Metadata.ExecutionID != secondExec.ID {
 		t.Fatalf("published events = %+v, want only %s", events, secondExec.ID)
 	}
-	if !strings.Contains(logs.String(), "load execution for dispatch reconciliation") {
-		t.Fatalf("lookup failure was not logged: %q", logs.String())
+	if !strings.Contains(logs.String(), "retain dispatch claim because ownership lookup failed") ||
+		!strings.Contains(logs.String(), "retain dispatch claim because ownership could not be verified") {
+		t.Fatalf("lookup failure was not safely logged: %q", logs.String())
 	}
 	claimer.mu.Lock()
-	retryable := claimer.ready[0].Owner == "" && claimer.ready[0].LeaseExpiresAt == nil
+	retained := claimer.ready[0].Owner != "" && claimer.ready[0].LeaseExpiresAt != nil
 	claimer.mu.Unlock()
-	if !retryable {
-		t.Fatal("failed lookup left its intent claimed")
+	if !retained {
+		t.Fatal("unverified claim was released")
 	}
 }
 

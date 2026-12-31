@@ -78,6 +78,32 @@ func TestExecutionDeadlineKeysAreOrderedAndParseable(t *testing.T) {
 	}
 }
 
+func TestWaitDueTimeKeysSortByDueTimeAndRoundTrip(t *testing.T) {
+	early := time.Date(2026, 12, 27, 10, 0, 0, 123, time.FixedZone("offset", 2*60*60))
+	late := early.Add(time.Hour)
+	earlyKey, err := WaitDueTimeKey("inst_a", early, "timers/exec_a/cap_a/attempt_a")
+	if err != nil {
+		t.Fatalf("WaitDueTimeKey early: %v", err)
+	}
+	lateKey, err := WaitDueTimeKey("inst_a", late, "timers/exec_b/cap_b/attempt_b")
+	if err != nil {
+		t.Fatalf("WaitDueTimeKey late: %v", err)
+	}
+	if earlyKey >= lateKey {
+		t.Fatalf("ordered keys: early %q must sort before late %q", earlyKey, lateKey)
+	}
+	owner, gotDue, timerKey, err := ParseWaitDueTimeKey(earlyKey)
+	if err != nil {
+		t.Fatalf("ParseWaitDueTimeKey: %v", err)
+	}
+	if owner != "inst_a" || !gotDue.Equal(early.UTC()) || timerKey != "timers/exec_a/cap_a/attempt_a" {
+		t.Fatalf("round trip = %q, %s, %q", owner, gotDue, timerKey)
+	}
+	if _, err := WaitDueTimeKey("inst_a", time.Time{}, "timer"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("zero due time error = %v, want ErrInvalidKey", err)
+	}
+}
+
 func TestWaitDueKeysAreInstanceScopedAndLookupable(t *testing.T) {
 	key, err := WaitDueKey("inst_a", "timers/exec_1/cap_1/attempt_1")
 	if err != nil {

@@ -55,9 +55,10 @@ func TimerPrefixForExecution(executionID string) (string, error) {
 }
 
 const (
-	deadlineNamespace  = "execution_deadlines"
-	waitDueNamespace   = "wait_due"
-	waitDueLookupSpace = "wait_due_lookup"
+	deadlineNamespace    = "execution_deadlines"
+	waitDueNamespace     = "wait_due"
+	waitDueTimeNamespace = "wait_due_time"
+	waitDueLookupSpace   = "wait_due_lookup"
 
 	// A fixed-width UTC timestamp makes lexicographic key order match due-time
 	// order, so discovery can stop at a batch bound instead of scanning the
@@ -93,8 +94,8 @@ func ParseExecutionDeadlineKey(key string) (string, time.Time, string, error) {
 	return parts[1], dueAt, parts[3], nil
 }
 
-// WaitDueKey builds an additive due-time index entry for one wait timer. The
-// timer key is hex encoded so it cannot introduce an extra path segment.
+// WaitDueKey builds the legacy instance-scoped index for one wait timer. New
+// writes use WaitDueTimeKey so discovery can scan entries in due-time order.
 func WaitDueKey(instanceID, timerKey string) (string, error) {
 	if timerKey == "" {
 		return "", fmt.Errorf("%w: wait due index requires a timer key", ErrInvalidKey)
@@ -105,6 +106,48 @@ func WaitDueKey(instanceID, timerKey string) (string, error) {
 // WaitDuePrefix returns the List prefix for one instance's wait due entries.
 func WaitDuePrefix(instanceID string) (string, error) {
 	return Prefix(waitDueNamespace, instanceID)
+}
+
+// WaitDueTimeKey builds a lexicographically time-ordered wait due index. The
+// fixed-width UTC timestamp sorts chronologically, and the hex timer key provides
+// deterministic ordering for timers with the same due time.
+func WaitDueTimeKey(instanceID string, dueAt time.Time, timerKey string) (string, error) {
+	if dueAt.IsZero() || timerKey == "" {
+		return "", fmt.Errorf("%w: wait due time index requires due time and timer key", ErrInvalidKey)
+	}
+	return Key(waitDueTimeNamespace, instanceID, dueAt.UTC().Format(deadlineTimeLayout), hex.EncodeToString([]byte(timerKey)))
+}
+
+// WaitDueTimePrefix returns the ordered index prefix for one instance.
+func WaitDueTimePrefix(instanceID string) (string, error) {
+	return Prefix(waitDueTimeNamespace, instanceID)
+}
+
+// ParseWaitDueTimeKey decodes an ordered wait due index key.
+func ParseWaitDueTimeKey(key string) (string, time.Time, string, error) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 4 || parts[0] != waitDueTimeNamespace {
+		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due time key %q", ErrInvalidKey, key)
+	}
+	dueAt, err := time.Parse(deadlineTimeLayout, parts[2])
+	if err != nil {
+		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due time: %v", ErrInvalidKey, err)
+	}
+	timerKey, err := hex.DecodeString(parts[3])
+	if err != nil {
+		return "", time.Time{}, "", fmt.Errorf("%w: invalid wait due timer key: %v", ErrInvalidKey, err)
+	}
+	return parts[1], dueAt, string(timerKey), nil
+}
+
+// ParseWaitDueIndexKey decodes either the current time-ordered index or the
+// legacy instance-scoped index, returning a zero due time for legacy entries.
+func ParseWaitDueIndexKey(key string) (string, time.Time, string, error) {
+	if strings.HasPrefix(key, waitDueTimeNamespace+"/") {
+		return ParseWaitDueTimeKey(key)
+	}
+	instanceID, timerKey, err := ParseWaitDueKey(key)
+	return instanceID, time.Time{}, timerKey, err
 }
 
 // WaitDueLookupKey builds the pointer from a timer key to its instance-scoped

@@ -639,6 +639,8 @@ type retryableWorkerContainment struct {
 	mu       sync.Mutex
 	attempts int
 	failures int
+	blockAt  int
+	release  <-chan struct{}
 }
 
 func (c *retryableWorkerContainment) Close() error {
@@ -651,14 +653,24 @@ func (c *retryableWorkerContainment) WaitForWorkerDescendants(ctx context.Contex
 
 func (c *retryableWorkerContainment) CloseContext(context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.attempts++
+	attempt := c.attempts
 	failures := c.failures
+	block := c.blockAt == attempt
+	release := c.release
+	c.mu.Unlock()
+
+	// Tests can hold a specific retry after it has started without holding
+	// the counter mutex. This makes intermediate recovery-state assertions
+	// deterministic even when the race detector heavily delays the test goroutine.
+	if block && release != nil {
+		<-release
+	}
 	if failures == 0 {
 		failures = 1
 	}
-	if c.attempts <= failures {
-		return fmt.Errorf("simulated transient containment query failure %d", c.attempts)
+	if attempt <= failures {
+		return fmt.Errorf("simulated transient containment query failure %d", attempt)
 	}
 	return nil
 }
@@ -4437,8 +4449,16 @@ func TestPoolShutdownContinuesRecoverableContainmentRetriesAfterReturning(t *tes
 	)
 	pool.containmentRecoveryInterval = 50 * time.Millisecond
 	// Both synchronous retry rounds and the first asynchronous retry round
-	// fail. The process-lifetime recovery owner must keep retrying with backoff.
-	containment := &retryableWorkerContainment{failures: 6}
+	// fail. Hold the following attempt so the recovering snapshot can be
+	// asserted without racing the successful retry under scheduler load.
+	releaseRetry := make(chan struct{})
+	retryReleased := false
+	defer func() {
+		if !retryReleased {
+			close(releaseRetry)
+		}
+	}()
+	containment := &retryableWorkerContainment{failures: 6, blockAt: 7, release: releaseRetry}
 	pool.mu.Lock()
 	pool.workers = append(pool.workers, &worker{
 		containment: containment,
@@ -4472,32 +4492,31 @@ func TestPoolShutdownContinuesRecoverableContainmentRetriesAfterReturning(t *tes
 	defer deadline.Stop()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
-	for {
+	stillRecovering := false
+	for !stillRecovering {
+		for _, incident := range ProcessCleanupIncidents() {
+			if incident.RuntimeType == "example:async-containment-recovery" {
+				stillRecovering = incident.State == ProcessCleanupIncidentRecovering &&
+					incident.ContainmentAttempts == 6 && incident.ContainmentError != ""
+			}
+		}
+		if stillRecovering {
+			break
+		}
 		containment.mu.Lock()
 		attempts := containment.attempts
 		containment.mu.Unlock()
-		if attempts >= 6 {
-			break
-		}
 		select {
 		case <-deadline.C:
-			t.Fatalf("background recovery did not perform its first retry round; attempts=%d", attempts)
+			t.Fatalf("background recovery did not publish its failed retry round; attempts=%d", attempts)
 		case <-ticker.C:
 		}
 	}
 	if pin.closeCount() != 0 {
 		t.Fatal("generation pin closed after a failed background retry round")
 	}
-	stillRecovering := false
-	for _, incident := range ProcessCleanupIncidents() {
-		if incident.RuntimeType == "example:async-containment-recovery" {
-			stillRecovering = incident.State == ProcessCleanupIncidentRecovering &&
-				incident.ContainmentAttempts == 6 && incident.ContainmentError != ""
-		}
-	}
-	if !stillRecovering {
-		t.Fatal("failed background retry did not retain recovering state and latest error")
-	}
+	close(releaseRetry)
+	retryReleased = true
 
 	for pin.closeCount() == 0 {
 		select {

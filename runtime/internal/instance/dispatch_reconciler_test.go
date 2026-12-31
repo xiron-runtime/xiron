@@ -270,7 +270,7 @@ type gatedReadyListStore struct {
 	lists       int
 }
 
-func (s *gatedReadyListStore) List(ctx context.Context, prefix string) ([]string, error) {
+func (s *gatedReadyListStore) ListAfter(ctx context.Context, prefix, after string, limit int) ([]string, error) {
 	if prefix == s.readyPrefix {
 		s.mu.Lock()
 		s.lists++
@@ -281,7 +281,11 @@ func (s *gatedReadyListStore) List(ctx context.Context, prefix string) ([]string
 		}
 		<-s.gate
 	}
-	return s.Store.List(ctx, prefix)
+	lister, ok := s.Store.(storage.PrefixLister)
+	if !ok {
+		return nil, errors.New("underlying store does not support prefix pagination")
+	}
+	return lister.ListAfter(ctx, prefix, after, limit)
 }
 
 func (s *gatedReadyListStore) count() int {
@@ -295,7 +299,7 @@ func (s *gatedReadyListStore) count() int {
 func TestDurableInstanceReconcilerLifetimeIsSingleAndStopsCleanly(t *testing.T) {
 	ctx := context.Background()
 	base := newTestStore(t)
-	readyPrefix, err := storage.Prefix("dispatch_ready")
+	readyPrefix, err := storage.Prefix("dispatch_ready_instances", "inst_reconcile_lifetime")
 	if err != nil {
 		t.Fatalf("ready prefix: %v", err)
 	}

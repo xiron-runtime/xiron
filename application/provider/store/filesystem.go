@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -195,10 +196,11 @@ func (s *FileSystemStore) installedDir(name, version, digest string) (string, er
 	if strings.TrimSpace(version) == "" {
 		return "", fmt.Errorf("provider version is required")
 	}
-	if strings.TrimSpace(digest) == "" {
-		return "", fmt.Errorf("provider digest is required")
+	digestPart, err := providerDigestDirectoryName(digest)
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(base, strings.TrimSpace(version), strings.TrimSpace(digest)), nil
+	return filepath.Join(base, strings.TrimSpace(version), digestPart), nil
 }
 
 func (s *FileSystemStore) listVersionDirs(base string) []string {
@@ -216,4 +218,18 @@ func (s *FileSystemStore) listVersionDirs(base string) []string {
 		}
 	}
 	return dirs
+}
+
+// providerDigestDirectoryName keeps the canonical digest in install metadata
+// while using a portable, colon-free path segment on Windows and Unix.
+func providerDigestDirectoryName(digest string) (string, error) {
+	value, ok := strings.CutPrefix(strings.TrimSpace(digest), "sha256:")
+	if !ok || len(value) != 64 {
+		return "", fmt.Errorf("provider digest %q must be sha256 followed by 64 hexadecimal characters", digest)
+	}
+	decoded, err := hex.DecodeString(value)
+	if err != nil || len(decoded) != 32 {
+		return "", fmt.Errorf("provider digest %q is malformed", digest)
+	}
+	return strings.ToLower(value), nil
 }

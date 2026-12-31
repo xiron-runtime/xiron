@@ -153,32 +153,6 @@ func TestLocalAPITokenMissingFileIsNotAnError(t *testing.T) {
 	}
 }
 
-func TestLocalAPITokenFallsBackToLegacyEnvironmentToken(t *testing.T) {
-	t.Setenv(apitoken.EnvToken, "")
-	t.Setenv(apitoken.LegacyEnvToken, "legacy-local-token")
-
-	got, ok := LocalAPIToken(filepath.Join(t.TempDir(), "xiron-engine.sock"))
-	if !ok || got != "legacy-local-token" {
-		t.Fatalf("LocalAPIToken = %q, %v; want legacy environment token", got, ok)
-	}
-}
-
-func TestLocalAPITokenFallsBackToLegacyTokenFileEnvironment(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.token")
-	if err := apitoken.Write(path, "legacy-file-token"); err != nil {
-		t.Fatalf("write token: %v", err)
-	}
-	t.Setenv(apitoken.EnvToken, "")
-	t.Setenv(apitoken.LegacyEnvToken, "")
-	t.Setenv(apitoken.EnvTokenFile, "")
-	t.Setenv(apitoken.LegacyEnvTokenFile, path)
-
-	got, ok := LocalAPIToken(filepath.Join(t.TempDir(), "xiron-engine.sock"))
-	if !ok || got != "legacy-file-token" {
-		t.Fatalf("LocalAPIToken = %q, %v; want legacy token-file override", got, ok)
-	}
-}
-
 func TestNewRemoteUsesEnvironmentToken(t *testing.T) {
 	seen := make(chan string, 1)
 	srv := recordingServer(t, seen)
@@ -201,33 +175,10 @@ func TestNewRemoteUsesEnvironmentToken(t *testing.T) {
 	}
 }
 
-func TestNewRemoteFallsBackToLegacyEnvironmentToken(t *testing.T) {
-	seen := make(chan string, 1)
-	srv := recordingServer(t, seen)
-	t.Setenv(apitoken.EnvToken, "")
-	t.Setenv(apitoken.LegacyEnvToken, "legacy-remote-token")
-
-	conn := NewRemote(srv.URL)
-	defer conn.Close()
-
-	if err := conn.Do(context.Background(), http.MethodGet, "/v1/instances", nil, nil); err != nil {
-		t.Fatalf("Do: %v", err)
-	}
-	select {
-	case got := <-seen:
-		if got != "Bearer legacy-remote-token" {
-			t.Fatalf("Authorization = %q, want legacy token", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no request reached the server")
-	}
-}
-
-func TestNewRemotePrefersXironTokenOverLegacyToken(t *testing.T) {
+func TestNewRemoteUsesXironToken(t *testing.T) {
 	seen := make(chan string, 1)
 	srv := recordingServer(t, seen)
 	t.Setenv(apitoken.EnvToken, "xiron-preferred-token")
-	t.Setenv(apitoken.LegacyEnvToken, "legacy-ignored-token")
 
 	conn := NewRemote(srv.URL)
 	defer conn.Close()
@@ -238,7 +189,7 @@ func TestNewRemotePrefersXironTokenOverLegacyToken(t *testing.T) {
 	select {
 	case got := <-seen:
 		if got != "Bearer xiron-preferred-token" {
-			t.Fatalf("Authorization = %q, want XIRON token to win", got)
+			t.Fatalf("Authorization = %q, want XIRON token", got)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no request reached the server")

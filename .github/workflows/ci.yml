@@ -95,6 +95,22 @@ jobs:
         working-directory: application
         run: go test ./executor/store
 
+      - name: Test Windows file CAS
+        working-directory: application
+        run: go test ./internal/artifact -run TestFileCAS
+
+      - name: Test Windows Executor archive cache
+        working-directory: application
+        run: go test ./executor -run TestInstallerReusesVerifiedArchiveCASWithoutDownloadingAgain
+
+      - name: Test Windows provider store paths
+        working-directory: application
+        run: go test ./provider/store
+
+      - name: Test Windows provider archive cache
+        working-directory: application
+        run: go test ./provider -run TestProviderInstallerReusesVerifiedArchiveCASAcrossVersions
+
       - name: Test Xiron Engine portable runtime lookup
         working-directory: runtime
         run: go test ./internal/plugin

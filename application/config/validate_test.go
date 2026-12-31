@@ -59,6 +59,10 @@ func TestUnknownKeysRejected(t *testing.T) {
 			want:    "executors.registreez",
 		},
 		{
+			name: "project Module dependency typo", scope: "project", file: "xiron.config.yaml",
+			content: "modules:\n  dependecies: {}\n", want: "modules.dependecies",
+		},
+		{
 			name:    "global top-level typo",
 			scope:   "global",
 			file:    "global.yaml",

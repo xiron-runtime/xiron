@@ -14,8 +14,77 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/application/internal/runtimectl"
+	"github.com/xiron-runtime/xiron/application/project"
 )
+
+func TestPublishProjectPinRollsBackReferenceWhenLockWriteFails(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(root, "refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := project.ExecutorPin{Type: "example:echo", Version: "1.0.0", ArtifactDigest: "sha256:" + strings.Repeat("a", 64)}
+	wantErr := errors.New("simulated lock publication failure")
+	err = publishProjectPin(ctx, filepath.Join(root, "project"), project.ExecutorsFile{}, pin, nil, refs,
+		func(string, project.ExecutorsFile) error { return wantErr })
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("publishProjectPin error = %v, want wrapped save error", err)
+	}
+	listed, err := refs.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("failed lock publication leaked artifact references: %#v", listed)
+	}
+}
+
+func TestPublishProjectPinReplacesReferenceOnlyAfterLockWrite(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(root, "refs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectRoot := filepath.Join(root, "project")
+	owner := projectArtifactOwner(projectRoot, "example:echo")
+	oldDigest := "sha256:" + strings.Repeat("b", 64)
+	newDigest := "sha256:" + strings.Repeat("c", 64)
+	if err := refs.Register(ctx, artifact.ReferenceProjectLock, owner, oldDigest); err != nil {
+		t.Fatal(err)
+	}
+	previous := &project.ExecutorPin{Type: "example:echo", Version: "1.0.0", ArtifactDigest: oldDigest}
+	pin := project.ExecutorPin{Type: "example:echo", Version: "2.0.0", ArtifactDigest: newDigest}
+	var saved project.ExecutorsFile
+	err = publishProjectPin(ctx, projectRoot, project.ExecutorsFile{}, pin, previous, refs,
+		func(_ string, file project.ExecutorsFile) error {
+			listed, err := refs.List(ctx)
+			if err != nil {
+				return err
+			}
+			if len(listed) != 2 {
+				return fmt.Errorf("during lock publication found %d roots, want old and new", len(listed))
+			}
+			saved = file
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := refs.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Digest != newDigest {
+		t.Fatalf("post-publication references = %#v, want only new digest", listed)
+	}
+	if len(saved.Pins) != 1 || saved.Pins[0].ArtifactDigest != newDigest {
+		t.Fatalf("published project lock = %#v", saved)
+	}
+}
 
 func executeCommand(t *testing.T, cmd *cobra.Command, ctx context.Context, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
@@ -372,5 +441,66 @@ func TestBuildWiresCacheOptionsAndScrubsStatus(t *testing.T) {
 	}
 	if stdout != "" {
 		t.Errorf("build wrote %q to stdout", stdout)
+	}
+}
+
+func TestPinInstalledRootsAndReplacesProjectArtifactReference(t *testing.T) {
+	projectRoot := t.TempDir()
+	storeRoot := filepath.Join(t.TempDir(), "executor-store")
+	ctx := config.NewContext(context.Background(), config.Config{
+		ProjectDir: projectRoot,
+		Executors:  config.ExecutorsConfig{StoreDir: storeRoot},
+	})
+	firstDigest := "sha256:" + strings.Repeat("a", 64)
+	secondDigest := "sha256:" + strings.Repeat("b", 64)
+
+	first := &executor.Installed{
+		Type: "example:echo", Version: "1.0.0", Registry: "github",
+		Digest: strings.Repeat("c", 64), ArtifactDigest: firstDigest,
+	}
+	if err := pinInstalled(ctx, first); err != nil {
+		t.Fatalf("pin first artifact: %v", err)
+	}
+	pins, err := project.LoadExecutorsFile(projectRoot)
+	if err != nil {
+		t.Fatalf("load project pins: %v", err)
+	}
+	if len(pins.Pins) != 1 || pins.Pins[0].ArtifactDigest != firstDigest {
+		t.Fatalf("project pin = %+v, want artifact digest %s", pins.Pins, firstDigest)
+	}
+
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(storeRoot, ".objects", "references"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered, err := refs.List(ctx)
+	if err != nil {
+		t.Fatalf("list references: %v", err)
+	}
+	if len(registered) != 1 || registered[0].Kind != artifact.ReferenceProjectLock ||
+		registered[0].Owner != projectArtifactOwner(projectRoot, first.Type) || registered[0].Digest != firstDigest {
+		t.Fatalf("registered project roots = %+v", registered)
+	}
+
+	second := *first
+	second.Version = "1.1.0"
+	second.Digest = strings.Repeat("d", 64)
+	second.ArtifactDigest = secondDigest
+	if err := pinInstalled(ctx, &second); err != nil {
+		t.Fatalf("replace project pin: %v", err)
+	}
+	pins, err = project.LoadExecutorsFile(projectRoot)
+	if err != nil {
+		t.Fatalf("reload project pins: %v", err)
+	}
+	if len(pins.Pins) != 1 || pins.Pins[0].Version != "1.1.0" || pins.Pins[0].ArtifactDigest != secondDigest {
+		t.Fatalf("updated project pin = %+v", pins.Pins)
+	}
+	registered, err = refs.List(ctx)
+	if err != nil {
+		t.Fatalf("list replaced references: %v", err)
+	}
+	if len(registered) != 1 || registered[0].Digest != secondDigest {
+		t.Fatalf("references after replacement = %+v, want only %s", registered, secondDigest)
 	}
 }

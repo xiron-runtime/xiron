@@ -29,7 +29,7 @@ func TestClaimDispatchIntentAcrossStoresHasOneWinner(t *testing.T) {
 	first := NewExecutionStore(firstStore)
 	second := NewExecutionStore(secondStore)
 
-	intent := newDispatchIntent()
+	intent := NewDispatchIntent("execution-cross-store", "capability-cross-store", "attempt-cross-store")
 	if err := first.EnqueueDispatchIntent(ctx, intent); err != nil {
 		t.Fatalf("enqueue dispatch intent: %v", err)
 	}

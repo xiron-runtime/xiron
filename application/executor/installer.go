@@ -32,6 +32,10 @@ type Installer struct {
 	// Observer receives installation progress events. A nil observer keeps
 	// installation silent.
 	Observer Observer
+
+	// ArchiveLimits is an optional host-owned ceiling applied before and during
+	// archive extraction. Zero fields retain legacy unlimited behavior.
+	ArchiveLimits ArchiveLimits
 }
 
 // InstallResult reports what happened.
@@ -72,6 +76,18 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	// 1. Materialize the artifact into the staging directory.
 	if err := i.materialize(ctx, pkg, stage); err != nil {
 		return nil, fmt.Errorf("install executor %s@%s: %w", pkg.Type, pkg.Version, err)
+	}
+	// Preserve the transport-object identity separately from the installed tree digest.
+	artifactPath := filepath.Join(stage, ".artifact")
+	if artifactInfo, statErr := os.Lstat(artifactPath); statErr == nil && artifactInfo.Mode().IsRegular() {
+		pkg.ArtifactDigest, err = artifact.DigestFileContext(ctx, artifactPath)
+		if err != nil {
+			return nil, fmt.Errorf("digest staged executor archive: %w", err)
+		}
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect staged executor archive: %w", statErr)
+	} else {
+		pkg.ArtifactDigest = ""
 	}
 
 	// 2. runtime.json must be present and authoritative.
@@ -131,7 +147,7 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	if err := os.Remove(filepath.Join(stage, executorrt.InstallFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	digest, err := artifact.DigestTree(stage)
+	digest, err := artifact.DigestTreeContext(ctx, stage)
 	if err != nil {
 		return nil, fmt.Errorf("compute digest for %s@%s: %w", pkg.Type, pkg.Version, err)
 	}
@@ -140,6 +156,18 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	// caller-supplied digest. This also makes an exact reinstall compare the
 	// actual tree it would commit.
 	if existing, err := i.Store.Get(ctx, pkg.Type, pkg.Version); err == nil && existing != nil {
+		if verifyErr := VerifyInstalled(ctx, i.Store, existing); verifyErr != nil {
+			return nil, fmt.Errorf("verify installed executor %s@%s: %w", pkg.Type, pkg.Version, verifyErr)
+		}
+		if _, supported := i.Store.(IntegrityVerifier); !supported {
+			storedDigest, verifyErr := artifact.DigestTreeExcludingContext(ctx, existing.RootDir, executorrt.InstallFile)
+			if verifyErr != nil {
+				return nil, fmt.Errorf("verify installed executor %s@%s: %w", pkg.Type, pkg.Version, verifyErr)
+			}
+			if storedDigest != existing.Digest {
+				return nil, fmt.Errorf("%w: installed executor %s@%s has digest %s but its stored content hashes to %s", ErrIntegrityConflict, pkg.Type, pkg.Version, existing.Digest, storedDigest)
+			}
+		}
 		if existing.Digest == digest {
 			notify(i.Observer, func(o Observer) {
 				o.Installed(InstallResult{Installed: existing, AlreadyPresent: true})
@@ -165,14 +193,15 @@ func (i *Installer) install(ctx context.Context, pkg *Package, replace bool) (*I
 	}
 
 	rec := RecordFor(&Installed{
-		Type:         pkg.Type,
-		Version:      pkg.Version,
-		Digest:       pkg.Digest,
-		Registry:     pkg.Registry,
-		Platform:     PlatformForRuntime(m.Runtime.Type),
-		RootDir:      finalDir,
-		ManifestPath: filepath.Join(finalDir, ManifestFile),
-		ArtifactPath: finalDir,
+		Type:           pkg.Type,
+		Version:        pkg.Version,
+		Digest:         pkg.Digest,
+		ArtifactDigest: pkg.ArtifactDigest,
+		Registry:       pkg.Registry,
+		Platform:       PlatformForRuntime(m.Runtime.Type),
+		RootDir:        finalDir,
+		ManifestPath:   filepath.Join(finalDir, ManifestFile),
+		ArtifactPath:   finalDir,
 		Runtime: RuntimeSpec{
 			Type:       m.Runtime.Type,
 			Entrypoint: entrypoint,
@@ -251,8 +280,30 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 		return fmt.Errorf("no downloader configured")
 	}
 
-	if err := i.Downloader.Download(ctx, pkg.Artifact.URL, dst); err != nil {
+	cache, err := artifact.NewFileCAS(filepath.Join(i.Store.Root(), ".objects", "archives"))
+	if err != nil {
 		return err
+	}
+	cacheHit := false
+	if strings.TrimSpace(pkg.Artifact.SHA256) != "" {
+		cachedPath, found, lookupErr := cache.Lookup(ctx, pkg.Artifact.SHA256)
+		if lookupErr != nil && !errors.Is(lookupErr, artifact.ErrChecksumMismatch) {
+			return lookupErr
+		}
+		if found {
+			// Stage a hard link rather than copying the object bytes. The
+			// installed-tree contract retains .artifact, and the store root
+			// and staging directory share a filesystem by construction.
+			if err := os.Link(cachedPath, dst); err != nil {
+				return fmt.Errorf("link verified archive cache object into install stage: %w", err)
+			}
+			cacheHit = true
+		}
+	}
+	if !cacheHit {
+		if err := i.Downloader.Download(ctx, pkg.Artifact.URL, dst); err != nil {
+			return err
+		}
 	}
 
 	info, err := os.Lstat(dst)
@@ -276,34 +327,43 @@ func (i *Installer) materialize(ctx context.Context, pkg *Package, stage string)
 		}
 
 		// SHA256SUMS verification: if a SHA256SUMS file is present alongside
-		// the artifact, read and enforce it. Local authoring artifacts may omit
-		// SHA256SUMS (no error when absent); GitHub-sourced artifacts must have
-		// it and will fail installation if it is missing or mismatched.
+		// the downloaded artifact, read and enforce it. Local authoring
+		// artifacts may omit SHA256SUMS; GitHub artifacts without an embedded
+		// checksum must provide it.
 		sumsPath := filepath.Join(filepath.Dir(dst), "SHA256SUMS")
-		if _, err := os.Stat(sumsPath); err == nil {
-			if pkg.Registry == "github" {
-				if err := enforceSHA256SUMS(dst, sumsPath, pkg); err != nil {
-					return err
+		if !cacheHit {
+			if _, err := os.Stat(sumsPath); err == nil {
+				if pkg.Registry == "github" {
+					if err := enforceSHA256SUMS(ctx, dst, sumsPath, pkg); err != nil {
+						return err
+					}
 				}
+			} else if pkg.Registry == "github" && pkg.Artifact.SHA256 == "" {
+				return fmt.Errorf("%w: GitHub-sourced package %s@%s has no SHA256SUMS and no embedded checksum", ErrChecksumMismatch, pkg.Type, pkg.Version)
 			}
-		} else if pkg.Registry == "github" && pkg.Artifact.SHA256 == "" {
-			// GitHub-sourced package without SHA256SUMS and without an explicit
-			// SHA256 in the artifact: we cannot verify integrity; fail cleanly.
-			return fmt.Errorf("%w: GitHub-sourced package %s@%s has no SHA256SUMS and no embedded checksum", ErrChecksumMismatch, pkg.Type, pkg.Version)
+		}
+
+		// Promote downloaded package bytes into the shared immutable archive
+		// cache only after transport checks have succeeded. Subsequent installs
+		// can use the verified digest hit without another network or file copy.
+		if !cacheHit {
+			if _, _, err := cache.EnsureFile(ctx, dst, pkg.Artifact.SHA256); err != nil {
+				return fmt.Errorf("cache downloaded executor artifact: %w", err)
+			}
 		}
 
 		if IsArchive(dst) {
-			if err := ExtractTarGz(dst, stage); err != nil {
+			if err := ExtractTarGzContextWithLimits(ctx, dst, stage, i.ArchiveLimits); err != nil {
 				return fmt.Errorf("extract artifact archive: %w", err)
 			}
 			return nil
 		} else {
 			// Single binary: place it next to the manifest.
-			return placeBinary(dst, stage, fileNameOf(pkg))
+			return placeBinary(ctx, dst, stage, fileNameOf(pkg))
 		}
 	}
 	// Directory payload: copy its contents into the staging root.
-	return copyDirStage(dst, stage)
+	return copyDirStage(ctx, dst, stage)
 }
 
 // validateInstallRelativePath applies the shared ValidatePathSegment rule to
@@ -350,7 +410,7 @@ func (i *Installer) resolveEntrypoint(pkg *Package, stage, manifestEntrypoint st
 	return "", fmt.Errorf("%w: entrypoint %q not materialized", ErrManifestInvalid, manifestEntrypoint)
 }
 
-func placeBinary(src, stage, name string) error {
+func placeBinary(ctx context.Context, src, stage, name string) error {
 	if name == "" {
 		return fmt.Errorf("cannot place binary artifact: no file name")
 	}
@@ -358,14 +418,14 @@ func placeBinary(src, stage, name string) error {
 	if err := validateInstallRelativePath(name); err != nil {
 		return fmt.Errorf("%w: artifact name %q: %v", ErrManifestInvalid, name, err)
 	}
-	return copyRegularFile(src, filepath.Join(stage, filepath.FromSlash(name)), 0o755)
+	return artifact.CopyFileContext(ctx, src, filepath.Join(stage, filepath.FromSlash(name)), 0o755)
 }
 
-func copyDirStage(src, stage string) error {
+func copyDirStage(ctx context.Context, src, stage string) error {
 	// Keep the downloaded .artifact tree in the staging directory. It is part
 	// of the established V1 installed-tree path/content digest, so materialize
 	// its contents without moving or removing the transport copy.
-	return artifact.CopyDir(src, stage)
+	return artifact.CopyDirContext(ctx, src, stage)
 }
 
 func fileNameOf(pkg *Package) string {
@@ -379,7 +439,7 @@ func fileNameOf(pkg *Package) string {
 // and verifies the archive's SHA-256 digest matches the expected checksum.
 // It returns a clear error for missing, malformed, or mismatched checksums.
 // caller must ensure sumsPath points to an existing file.
-func enforceSHA256SUMS(dst, sumsPath string, pkg *Package) error {
+func enforceSHA256SUMS(ctx context.Context, dst, sumsPath string, pkg *Package) error {
 	data, err := os.ReadFile(sumsPath)
 	if err != nil {
 		return fmt.Errorf("%w: read SHA256SUMS %s: %v", ErrChecksumMismatch, sumsPath, err)
@@ -409,7 +469,7 @@ func enforceSHA256SUMS(dst, sumsPath string, pkg *Package) error {
 	}
 
 	// Compute the actual digest of the artifact
-	actual, err := artifact.DigestFile(dst)
+	actual, err := artifact.DigestFileContext(ctx, dst)
 	if err != nil {
 		return fmt.Errorf("%w: compute digest of %s: %v", ErrChecksumMismatch, dst, err)
 	}

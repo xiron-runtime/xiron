@@ -75,7 +75,7 @@ func main() {
 	flag.StringVar(&dataDir, "data-dir", defaultDataDir(), "persistent data directory")
 	flag.StringVar(&storageDriver, "storage-driver", defaultStorageDriver(), "storage backend driver (default: sqlite)")
 	flag.StringVar(&storagePath, "storage-path", "", "storage path override (sqlite)")
-	flag.StringVar(&storageDSN, "storage-dsn", envValue("XIRON_DATABASE_URL", "NEURON_DATABASE_URL"), "storage DSN (postgres)")
+	flag.StringVar(&storageDSN, "storage-dsn", envValue("XIRON_DATABASE_URL"), "storage DSN (postgres)")
 	flag.StringVar(&durability, "durability", "", "execution durability mode: none, history, or durable (default: from config)")
 	flag.StringVar(&tokenArg, "token", "", "API token for authenticating requests; empty loads the token from the socket's token file")
 	flag.DurationVar(&detachedDrainTimeout, "detached-drain-timeout", engine.DefaultDetachedDrainTimeout, "how long detached capability work may run after the daemon begins shutting down")
@@ -100,15 +100,15 @@ func main() {
 	// caller actually set, so the two layers keep their intended precedence.
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	storageDriver = envUnlessSetWithLegacy(explicit["storage-driver"], storageDriver, "XIRON_STORAGE_DRIVER", "NEURON_STORAGE_DRIVER")
-	storageDSN = envUnlessSetWithLegacy(explicit["storage-dsn"], storageDSN, "XIRON_DATABASE_URL", "NEURON_DATABASE_URL")
-	durability = envUnlessSetWithLegacy(explicit["durability"], durability, "XIRON_EXECUTION_DURABILITY", "NEURON_EXECUTION_DURABILITY")
-	retentionMaxAge = envUnlessSetWithLegacy(explicit["retention-max-age"], retentionMaxAge, "XIRON_RETENTION_MAX_AGE", "NEURON_RETENTION_MAX_AGE")
-	waitDeadlinePolicy = envUnlessSetWithLegacy(explicit["wait-deadline-policy"], waitDeadlinePolicy, "XIRON_WAIT_DEADLINE_POLICY", "NEURON_WAIT_DEADLINE_POLICY")
-	executionMaxLifetime = envUnlessSetWithLegacy(explicit["execution-max-lifetime"], executionMaxLifetime, "XIRON_EXECUTION_MAX_LIFETIME", "NEURON_EXECUTION_MAX_LIFETIME")
-	timerPollInterval = envUnlessSetWithLegacy(explicit["timer-poll-interval"], timerPollInterval, "XIRON_TIMER_POLL_INTERVAL", "NEURON_TIMER_POLL_INTERVAL")
+	storageDriver = envUnlessSet(explicit["storage-driver"], storageDriver, "XIRON_STORAGE_DRIVER")
+	storageDSN = envUnlessSet(explicit["storage-dsn"], storageDSN, "XIRON_DATABASE_URL")
+	durability = envUnlessSet(explicit["durability"], durability, "XIRON_EXECUTION_DURABILITY")
+	retentionMaxAge = envUnlessSet(explicit["retention-max-age"], retentionMaxAge, "XIRON_RETENTION_MAX_AGE")
+	waitDeadlinePolicy = envUnlessSet(explicit["wait-deadline-policy"], waitDeadlinePolicy, "XIRON_WAIT_DEADLINE_POLICY")
+	executionMaxLifetime = envUnlessSet(explicit["execution-max-lifetime"], executionMaxLifetime, "XIRON_EXECUTION_MAX_LIFETIME")
+	timerPollInterval = envUnlessSet(explicit["timer-poll-interval"], timerPollInterval, "XIRON_TIMER_POLL_INTERVAL")
 	if !explicit["retention-max-artifacts-per-version"] {
-		if override := envValue("XIRON_RETENTION_MAX_ARTIFACTS_PER_VERSION", "NEURON_RETENTION_MAX_ARTIFACTS_PER_VERSION"); override != "" {
+		if override := envValue("XIRON_RETENTION_MAX_ARTIFACTS_PER_VERSION"); override != "" {
 			parsed, parseErr := strconv.Atoi(override)
 			if parseErr != nil {
 				log.Fatalf("parse XIRON_RETENTION_MAX_ARTIFACTS_PER_VERSION: %v", parseErr)
@@ -117,7 +117,7 @@ func main() {
 		}
 	}
 	if !explicit["timer-poll-batch-size"] {
-		if override := envValue("XIRON_TIMER_POLL_BATCH_SIZE", "NEURON_TIMER_POLL_BATCH_SIZE"); override != "" {
+		if override := envValue("XIRON_TIMER_POLL_BATCH_SIZE"); override != "" {
 			parsed, parseErr := strconv.Atoi(override)
 			if parseErr != nil {
 				log.Fatalf("parse XIRON_TIMER_POLL_BATCH_SIZE: %v", parseErr)
@@ -351,33 +351,19 @@ func shutdownRuntimes(srv *api.Server) {
 }
 
 // envUnlessSet applies an environment override only when the caller did not set
-// the corresponding flag. It keeps command-line precedence explicit instead of
-// letting environment assignment order decide.
+// the corresponding flag. Command-line values always have highest precedence.
 func envUnlessSet(explicit bool, value, env string) string {
-	return envUnlessSetWithLegacy(explicit, value, env, "")
-}
-
-// envValue prefers the Xiron namespace and falls back to the legacy Neuron
-// name during the rename window. The legacy value is consulted only when the
-// new variable is unset, so the new public name has deterministic precedence.
-func envValue(env, legacy string) string {
-	if value := os.Getenv(env); value != "" {
-		return value
-	}
-	if legacy != "" {
-		return os.Getenv(legacy)
-	}
-	return ""
-}
-
-func envUnlessSetWithLegacy(explicit bool, value, env, legacy string) string {
 	if explicit {
 		return value
 	}
-	if override := envValue(env, legacy); override != "" {
+	if override := os.Getenv(env); override != "" {
 		return override
 	}
 	return value
+}
+
+func envValue(env string) string {
+	return os.Getenv(env)
 }
 
 // pruneAssemblies applies the configured retention policy once at startup.
@@ -518,21 +504,16 @@ func resolveAPIToken(tokenArg, socket string) (string, bool, error) {
 }
 
 // tokenPathFor returns the token file path for a socket, honoring an explicit
-// override so an operator can keep the credential outside the socket directory.
+// Xiron override so an operator can keep the credential outside the socket directory.
 func tokenPathFor(socket string) string {
 	if override := os.Getenv(apitoken.EnvTokenFile); override != "" {
-		return override
-	}
-	// Preserve the previous environment name for existing local deployments;
-	// the XIRON_API_TOKEN_FILE value always takes precedence.
-	if override := os.Getenv("NEURON_API_TOKEN_FILE"); override != "" {
 		return override
 	}
 	return apitoken.TokenFilePath(socket)
 }
 
 func defaultSocket() string {
-	if value := envValue("XIRON_SOCKET", "NEURON_SOCKET"); value != "" {
+	if value := envValue("XIRON_SOCKET"); value != "" {
 		return value
 	}
 	home, err := os.UserHomeDir()
@@ -543,46 +524,32 @@ func defaultSocket() string {
 }
 
 func defaultStorageDriver() string {
-	if value := envValue("XIRON_STORAGE_PROVIDER", "NEURON_STORAGE_PROVIDER"); value != "" {
+	if value := envValue("XIRON_STORAGE_PROVIDER"); value != "" {
 		return value
 	}
 	return storage.DefaultDriver
 }
 
 func defaultDataDir() string {
-	if value := envValue("XIRON_DATA_DIR", "NEURON_DATA_DIR"); value != "" {
+	if value := envValue("XIRON_DATA_DIR"); value != "" {
 		return value
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "/tmp/xiron/data"
 	}
-	current := filepath.Join(home, ".local", "share", "xiron")
-	legacy := filepath.Join(home, ".neuron", "nore")
-	return preferExistingDirectory(current, legacy)
+	return filepath.Join(home, ".local", "share", "xiron")
 }
 
 func defaultExecutorStore() string {
-	if value := envValue("XIRON_EXECUTOR_STORE", "NEURON_CAPABILITY_RUNTIME_STORE"); value != "" {
+	if value := envValue("XIRON_EXECUTOR_STORE"); value != "" {
 		return value
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ".xiron/executors"
 	}
-	current := filepath.Join(home, ".xiron", "executors")
-	legacy := filepath.Join(home, ".neuron", "capabilityRuntimes")
-	return preferExistingDirectory(current, legacy)
-}
-
-func preferExistingDirectory(current, legacy string) string {
-	if info, err := os.Stat(current); err == nil && info.IsDir() {
-		return current
-	}
-	if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-		return legacy
-	}
-	return current
+	return filepath.Join(home, ".xiron", "executors")
 }
 
 // runProjectMode runs Xiron Engine as a foreground project runtime with auto port

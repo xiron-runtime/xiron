@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,8 @@ import (
 	"github.com/xiron-runtime/xiron/application/compiler/manifest"
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
+	"github.com/xiron-runtime/xiron/application/modulelock"
 	"github.com/xiron-runtime/xiron/application/project"
 	executorrt "github.com/xiron-runtime/xiron/shared/types/executor"
 )
@@ -133,16 +136,27 @@ func writeFrozenInstalledRuntime(t *testing.T, storeDir, typ, version, registry 
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := "sha256:" + strings.Repeat("d", 64)
-	dir := filepath.Join(storeDir, filepath.FromSlash(typePath), version, strings.TrimPrefix(digest, "sha256:"))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	manifestPath := filepath.Join(dir, executorrt.ManifestFile)
-	manifest := `{"apiVersion":"xiron/v1","kind":"Executor","metadata":{"name":"` + typ + `","version":"` + version + `"},"runtime":{"type":"process","entrypoint":"run.sh"},"capabilities":["echo"]}`
+	stage := t.TempDir()
+	manifestPath := filepath.Join(stage, executorrt.ManifestFile)
+	manifest := fmt.Sprintf("{\"apiVersion\":\"xiron/v1\",\"kind\":\"Executor\",\"metadata\":{\"name\":%q,\"version\":%q},\"runtime\":{\"type\":\"process\",\"entrypoint\":\"run.sh\"},\"capabilities\":[\"echo\"]}", typ, version)
 	if err := os.WriteFile(manifestPath, []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(stage, "run.sh"), []byte("#!/bin/sh\necho frozen\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := artifact.DigestTree(stage)
+	if err != nil {
+		t.Fatalf("digest frozen artifact: %v", err)
+	}
+	dir := filepath.Join(storeDir, filepath.FromSlash(typePath), version, strings.TrimPrefix(digest, "sha256:"))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath = filepath.Join(dir, executorrt.ManifestFile)
 	runtime := executor.RuntimeSpec{Type: executorrt.RuntimeKindProcess, Entrypoint: "run.sh"}
 	record := executor.InstallRecord{
 		Type:         typ,
@@ -230,5 +244,43 @@ func TestResolveFrozenExecutorsUnconfiguredRegistryStillErrors(t *testing.T) {
 				t.Errorf("error = %q, want an unconfigured local registry error", err)
 			}
 		})
+	}
+}
+
+func TestRestoreLockedModulesSkipsProjectsWithoutDependencies(t *testing.T) {
+	if err := restoreLockedModules(context.Background(), t.TempDir(), config.Config{}); err != nil {
+		t.Fatalf("restore without Module dependencies: %v", err)
+	}
+}
+
+func TestRestoreLockedModulesRequiresConsistentLockBeforeRegistryAccess(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Config{Modules: config.ModulesConfig{Dependencies: map[string]string{"@acme/app": "^1.0.0"}}}
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "read project Module lock") {
+		t.Fatalf("missing lock error = %v", err)
+	}
+	lock := modulelock.New()
+	lock.Modules["@acme/app"] = modulelock.Module{
+		Requested:    "^1.0.0",
+		Version:      "1.2.0",
+		Source:       modulelock.Source{Type: "local", Identity: "local:workspace/@acme/app@1.2.0"},
+		Archive:      modulelock.Digest{SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		Manifest:     modulelock.Digest{SHA256: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+		Dependencies: map[string]string{},
+		Executors: map[string]modulelock.Executor{"core": {
+			Protocol:  "xiron/executor/v1",
+			Runtime:   "process",
+			Artifacts: map[string]string{"linux-amd64": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+		}},
+	}
+	if err := modulelock.WriteFileAtomic(filepath.Join(root, modulelock.FileName), lock); err != nil {
+		t.Fatalf("write fixture lock: %v", err)
+	}
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "no modules.registries") {
+		t.Fatalf("missing registry error = %v", err)
+	}
+	cfg.Modules.Dependencies["@acme/app"] = "^2.0.0"
+	if err := restoreLockedModules(context.Background(), root, cfg); err == nil || !strings.Contains(err.Error(), "does not satisfy") {
+		t.Fatalf("stale lock error = %v", err)
 	}
 }

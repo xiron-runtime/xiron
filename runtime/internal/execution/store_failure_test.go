@@ -89,7 +89,15 @@ func (f *faultStore) DeleteTimerOwned(context.Context, string, string) (bool, er
 	return false, nil
 }
 
+func (f *faultStore) DeleteTimerOwnedBefore(context.Context, string, string, time.Time) (bool, error) {
+	return false, nil
+}
+
 func (f *faultStore) ListTimers(context.Context, string) ([]string, error) { return nil, nil }
+
+func (f *faultStore) ClaimTimerExpected(context.Context, string, string, time.Duration, time.Time, []byte) (bool, error) {
+	return false, nil
+}
 
 func (f *faultStore) ClaimTimer(context.Context, string, string, time.Duration) (bool, error) {
 	return false, nil

@@ -61,7 +61,7 @@ func (l *Local) LoadAPIToken() {
 // LocalAPIToken resolves the credential for a local daemon.
 //
 // The daemon publishes the token it requires beside its socket, so a client
-// given a socket path can authenticate without configuration. An explicit XIRON_API_TOKEN wins, with NEURON_API_TOKEN retained as a
+// given a socket path can authenticate without configuration. An explicit XIRON_API_TOKEN wins, with XIRON_API_TOKEN retained as a
 // migration fallback for clients authenticating against a remote endpoint.
 func LocalAPIToken(socketPath string) (string, bool) {
 	if token := apitoken.TokenFromEnvironment(); token != "" {

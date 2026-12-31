@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -252,6 +253,57 @@ func (e *Execution) signalTerminal() {
 	default:
 		close(e.done)
 	}
+}
+
+// dispatchOwnershipConfirmationKey carries a claim-specific synchronous
+// ownership check across the engine/scheduler boundary. Durable wait transitions
+// invoke it only after acquiring the execution transition guard.
+type dispatchOwnershipConfirmationKey struct{}
+
+// WithDispatchOwnershipConfirmation attaches the active dispatch claim's
+// confirmation callback to ctx. A nil callback leaves ctx unchanged.
+func WithDispatchOwnershipConfirmation(ctx context.Context, confirm func(context.Context) error) context.Context {
+	if confirm == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, dispatchOwnershipConfirmationKey{}, confirm)
+}
+
+// DispatchClaimIdentity identifies the exact intent generation and worker token
+// currently executing. It is distinct from runtime-owner identity.
+type DispatchClaimIdentity struct {
+	ExecutionID   core.ID
+	CapabilityID  core.ID
+	AttemptID     core.ID
+	ClaimOwner    string
+	RuntimeOwner  string
+	OwnerRevision uint64
+}
+
+type dispatchClaimIdentityKey struct{}
+
+// WithDispatchClaimIdentity attaches the exact durable claim to a context.
+func WithDispatchClaimIdentity(ctx context.Context, identity DispatchClaimIdentity) context.Context {
+	return context.WithValue(ctx, dispatchClaimIdentityKey{}, identity)
+}
+
+// DispatchClaimFromContext returns the claim identity attached to ctx.
+func DispatchClaimFromContext(ctx context.Context) (DispatchClaimIdentity, bool) {
+	identity, ok := ctx.Value(dispatchClaimIdentityKey{}).(DispatchClaimIdentity)
+	return identity, ok
+}
+
+// ConfirmDispatchOwnership synchronously confirms the current dispatch claim.
+// Callers that mutate an execution should invoke it from inside RunTransition,
+// immediately before the mutation and durable commit.
+func ConfirmDispatchOwnership(ctx context.Context) error {
+	confirm, ok := ctx.Value(dispatchOwnershipConfirmationKey{}).(func(context.Context) error)
+	if !ok {
+		return nil
+	}
+	confirmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return confirm(confirmCtx)
 }
 
 // RunTransition serializes one composite state transition on this Execution

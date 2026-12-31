@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -373,5 +374,68 @@ func TestInstallRejectsSymlinkFromCustomDownloader(t *testing.T) {
 	}
 	if string(got) != "outside" {
 		t.Fatalf("symlink target changed to %q", got)
+	}
+}
+
+type countingProviderDownloader struct {
+	inner provider.Downloader
+	calls int
+}
+
+func (d *countingProviderDownloader) Download(ctx context.Context, rawURL, expected string) (string, error) {
+	d.calls++
+	return d.inner.Download(ctx, rawURL, expected)
+}
+
+func TestProviderInstallerReusesVerifiedArchiveCASAcrossVersions(t *testing.T) {
+	store, err := providerstore.NewFileSystemStore(filepath.Join(t.TempDir(), "providers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloader := &countingProviderDownloader{inner: provider.NewHTTPDownloader()}
+	installer := &provider.Installer{Store: store, Downloader: downloader}
+
+	srcV1 := writeSource(t, "acme:cached", "1.0.0", map[string]string{"payload.bin": "shared immutable payload"})
+	manifestV1, err := os.ReadFile(filepath.Join(srcV1, providertypes.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := filepath.Join(srcV1, "payload.bin")
+	digest, err := artifact.DigestFile(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := installer.Install(context.Background(), &provider.Package{
+		Name: "acme:cached", Version: "1.0.0", Registry: "local", Manifest: manifestV1,
+		Artifact: provider.Artifact{URL: (&url.URL{Scheme: "file", Path: filepath.ToSlash(payload)}).String(), Name: "payload.bin", SHA256: digest},
+	})
+	if err != nil {
+		t.Fatalf("first provider install: %v", err)
+	}
+	if first.AlreadyPresent || downloader.calls != 1 {
+		t.Fatalf("first install = alreadyPresent %v, downloads %d; want fresh install and one download", first.AlreadyPresent, downloader.calls)
+	}
+
+	srcV2 := writeSource(t, "acme:cached", "1.0.1", map[string]string{"payload.bin": "shared immutable payload"})
+	manifestV2, err := os.ReadFile(filepath.Join(srcV2, providertypes.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := installer.Install(context.Background(), &provider.Package{
+		Name: "acme:cached", Version: "1.0.1", Registry: "local", Manifest: manifestV2,
+		Artifact: provider.Artifact{URL: (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(srcV2, "payload.bin"))}).String(), Name: "payload.bin", SHA256: digest},
+	})
+	if err != nil {
+		t.Fatalf("second provider install: %v", err)
+	}
+	if second.AlreadyPresent || downloader.calls != 1 {
+		t.Fatalf("second install = alreadyPresent %v, downloads %d; want fresh version from one shared download", second.AlreadyPresent, downloader.calls)
+	}
+	cas, err := artifact.NewFileCAS(filepath.Join(store.Root(), ".objects", "archives"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := cas.Lookup(context.Background(), digest); err != nil || !found {
+		t.Fatalf("provider archive CAS lookup = found %v, err %v; want verified object", found, err)
 	}
 }

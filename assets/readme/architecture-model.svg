@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="auto" viewBox="0 0 1040 520" role="img" aria-labelledby="t d">
-<title id="t">Neuron's composable execution model</title><desc id="d">An assembly sits at the center of a constellation of typed capabilities. Authoring surfaces converge into a canonical manifest, while independent process, WebAssembly and built-in runtimes execute capabilities through stable contracts.</desc>
+<title id="t">Xiron's composable execution model</title><desc id="d">An assembly sits at the center of a constellation of typed capabilities. Authoring surfaces converge into a canonical manifest, while independent process, WebAssembly and built-in runtimes execute capabilities through stable contracts.</desc>
 <defs>
  <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#f7f5ef"/><stop offset=".55" stop-color="#edf3f5"/><stop offset="1" stop-color="#e7eafa"/></linearGradient>
  <linearGradient id="core" x2="1" y2="1"><stop stop-color="#293b82"/><stop offset="1" stop-color="#6854c8"/></linearGradient>

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/xiron-runtime/xiron/application/config"
 	"github.com/xiron-runtime/xiron/application/executor"
+	"github.com/xiron-runtime/xiron/application/internal/artifact"
 	"github.com/xiron-runtime/xiron/application/internal/cli/command"
 	"github.com/xiron-runtime/xiron/application/internal/cli/progress"
 	"github.com/xiron-runtime/xiron/application/internal/ref"
@@ -192,6 +194,10 @@ into the project's .xiron/executors.json.
 	return cmd
 }
 
+func projectArtifactOwner(projectRoot, typ string) string {
+	return filepath.Clean(projectRoot) + "::" + typ
+}
+
 // pinInstalled upserts the installed executor into the project's
 // .xiron/executors.json so `xiron add` records exactly what a developer
 // pinned, independent of the shared artifact store.
@@ -204,18 +210,76 @@ func pinInstalled(ctx context.Context, installed *executor.Installed) error {
 		return nil
 	}
 
+	unlock, err := project.LockExecutorsFile(ctx, cfg.ProjectDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	pins, err := project.LoadExecutorsFile(cfg.ProjectDir)
 	if err != nil {
 		return err
 	}
-	pins.Upsert(project.ExecutorPin{
-		Type:     installed.Type,
-		Version:  installed.Version,
-		Registry: installed.Registry,
-		Digest:   installed.Digest,
-	})
-	if err := project.SaveExecutorsFile(cfg.ProjectDir, pins); err != nil {
-		return fmt.Errorf("pin executor %s@%s: %w", installed.Type, installed.Version, err)
+	var previous *project.ExecutorPin
+	for index := range pins.Pins {
+		if pins.Pins[index].Type == installed.Type {
+			copy := pins.Pins[index]
+			previous = &copy
+			break
+		}
+	}
+	pin := project.ExecutorPin{
+		Type: installed.Type, Version: installed.Version, Registry: installed.Registry,
+		Digest: installed.Digest, ArtifactDigest: installed.ArtifactDigest,
+	}
+
+	// Publish the durable root before the lock. A failed lock write can leave
+	// a conservative leaked reference, never an unrooted project dependency.
+	catalog, err := catalogFromConfig(ctx)
+	if err != nil {
+		return err
+	}
+	refs, err := artifact.NewReferenceCatalog(filepath.Join(catalog.StoreDir(), ".objects", "references"))
+	if err != nil {
+		return err
+	}
+	return publishProjectPin(ctx, cfg.ProjectDir, pins, pin, previous, refs, project.SaveExecutorsFile)
+}
+
+// publishProjectPin keeps the CAS root and project lock in a safe publication
+// order. A failed lock write rolls back only a newly introduced root; an old
+// root is removed only after the replacement lock has been published.
+func publishProjectPin(
+	ctx context.Context,
+	projectRoot string,
+	pins project.ExecutorsFile,
+	pin project.ExecutorPin,
+	previous *project.ExecutorPin,
+	refs *artifact.ReferenceCatalog,
+	save func(string, project.ExecutorsFile) error,
+) error {
+	owner := projectArtifactOwner(projectRoot, pin.Type)
+	newReference := pin.ArtifactDigest != "" &&
+		(previous == nil || previous.ArtifactDigest != pin.ArtifactDigest)
+	if pin.ArtifactDigest != "" {
+		if err := refs.Register(ctx, artifact.ReferenceProjectLock, owner, pin.ArtifactDigest); err != nil {
+			return fmt.Errorf("register project artifact reference: %w", err)
+		}
+	}
+	pins.Upsert(pin)
+	if err := save(projectRoot, pins); err != nil {
+		publishErr := fmt.Errorf("pin executor %s@%s: %w", pin.Type, pin.Version, err)
+		if newReference {
+			if removeErr := refs.Remove(ctx, artifact.ReferenceProjectLock, owner, pin.ArtifactDigest); removeErr != nil {
+				return errors.Join(publishErr, fmt.Errorf("roll back project artifact reference: %w", removeErr))
+			}
+		}
+		return publishErr
+	}
+	if previous != nil && previous.ArtifactDigest != "" && previous.ArtifactDigest != pin.ArtifactDigest {
+		if err := refs.Remove(ctx, artifact.ReferenceProjectLock, owner, previous.ArtifactDigest); err != nil {
+			return fmt.Errorf("remove superseded project artifact reference: %w", err)
+		}
 	}
 	return nil
 }

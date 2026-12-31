@@ -113,10 +113,12 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 		if skip != nil && skip(exec) {
 			continue
 		}
-		if !exec.IsTerminal() && !exec.MarkFailed(reason) {
-			// Another transition won the race, which is a valid outcome: the
-			// execution reached a terminal state of its own accord.
-			continue
+		if !exec.IsTerminal() {
+			// A concurrent completion may win between IsTerminal and MarkFailed.
+			// In that case the terminal state is still ours to persist: skipping
+			// here would leave the durable snapshot stale after the event writer
+			// has stopped. MarkFailed is idempotently rejected for terminal values.
+			exec.MarkFailed(reason)
 		}
 		// Persist every execution we own, including ones already terminal in
 		// memory. The event-driven snapshot writer serves the instance context;
@@ -129,19 +131,18 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 		// The instance context is already cancelled, so persistence cannot be
 		// bounded by it. Callers pass a bounded background context for shutdown
 		// sweeps; restore passes the live startup context.
-		var saveErr error
-		if revision != 0 {
-			fenced, ok := store.(interface {
-				SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
-			})
-			if !ok {
-				saveErr = fmt.Errorf("execution repository does not support fenced transitions")
-			} else {
-				saveErr = fenced.SaveTransition(ctx, exec, nil, ownerID, revision)
+		saveErr := retryPersistence(ctx, func() error {
+			if revision != 0 {
+				fenced, ok := store.(interface {
+					SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
+				})
+				if !ok {
+					return fmt.Errorf("execution repository does not support fenced transitions")
+				}
+				return fenced.SaveTransition(ctx, exec, nil, ownerID, revision)
 			}
-		} else {
-			saveErr = store.Save(ctx, exec)
-		}
+			return store.Save(ctx, exec)
+		})
 		if saveErr != nil {
 			failures = append(failures, fmt.Errorf("persist failed execution %s: %w", exec.ID, saveErr))
 		}

@@ -12,6 +12,22 @@ import (
 	"github.com/xiron-runtime/xiron/application/internal/artifact"
 )
 
+func TestHTTPDownloaderHonorsCancellationForLocalSources(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.bin")
+	if err := os.WriteFile(source, bytes.Repeat([]byte("payload"), 1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(t.TempDir(), "download.bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := NewHTTPDownloader().Download(ctx, "file://"+source, destination); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Download error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled local download created destination: %v", err)
+	}
+}
+
 func TestHTTPDownloaderRejectsSymlinkedFileSource(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "source.bin")
 	if err := os.WriteFile(source, []byte("trusted bytes"), 0o644); err != nil {
@@ -69,7 +85,7 @@ func TestCopyRegularFileRejectsSymlinkedDestination(t *testing.T) {
 		t.Skipf("symbolic links are unavailable: %v", err)
 	}
 
-	if err := copyRegularFile(source, link, 0o644); !errors.Is(err, artifact.ErrManifestInvalid) {
+	if err := copyRegularFile(context.Background(), source, link, 0o644); !errors.Is(err, artifact.ErrManifestInvalid) {
 		t.Fatalf("copyRegularFile error = %v, want artifact.ErrManifestInvalid", err)
 	}
 	got, err := os.ReadFile(outside)
@@ -89,7 +105,7 @@ func TestPlaceBinaryCopiesLargeRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := placeBinary(source, stage, "runtime-bin"); err != nil {
+	if err := placeBinary(context.Background(), source, stage, "runtime-bin"); err != nil {
 		t.Fatalf("placeBinary: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(stage, "runtime-bin"))
@@ -118,7 +134,7 @@ func TestPlaceBinaryRejectsSymlinkSource(t *testing.T) {
 		t.Skipf("symbolic links are unavailable: %v", err)
 	}
 
-	if err := placeBinary(link, t.TempDir(), "runtime-bin"); !errors.Is(err, artifact.ErrManifestInvalid) {
+	if err := placeBinary(context.Background(), link, t.TempDir(), "runtime-bin"); !errors.Is(err, artifact.ErrManifestInvalid) {
 		t.Fatalf("placeBinary error = %v, want artifact.ErrManifestInvalid", err)
 	}
 }
@@ -135,7 +151,7 @@ func TestCopyDirStagePreservesArtifactStagingTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := copyDirStage(source, stage); err != nil {
+	if err := copyDirStage(context.Background(), source, stage); err != nil {
 		t.Fatalf("copyDirStage: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(stage, ".artifact", "payload.bin"))

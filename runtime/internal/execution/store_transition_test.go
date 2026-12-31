@@ -51,6 +51,24 @@ func (s *failingPutStore) WithTx(ctx context.Context, fn func(storage.Tx) error)
 	})
 }
 
+func (s *failingPutStore) WithTimer(ctx context.Context, fn func(storage.TimerTx) error) error {
+	return s.Store.WithTimer(ctx, func(tx storage.TimerTx) error {
+		return fn(&failingPutTimerTx{TimerTx: tx, failKey: s.failKey})
+	})
+}
+
+type failingPutTimerTx struct {
+	storage.TimerTx
+	failKey string
+}
+
+func (t *failingPutTimerTx) Put(ctx context.Context, key string, data []byte) error {
+	if key == t.failKey {
+		return errInjected
+	}
+	return t.TimerTx.Put(ctx, key, data)
+}
+
 type failingPutTx struct {
 	storage.Tx
 	failKey string

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -57,6 +58,85 @@ func Run(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 		if _, err := store.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("get deleted key = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("bounded ordered prefix listing", func(t *testing.T) {
+		store := open(t)
+		lister, ok := store.(storage.PrefixLister)
+		if !ok {
+			t.Fatal("store does not implement storage.PrefixLister")
+		}
+		ctx := context.Background()
+		prefix := mustPrefix(t, "page", "items")
+		for _, suffix := range []string{"d", "a", "c", "b"} {
+			if err := store.Put(ctx, prefix+suffix, []byte(suffix)); err != nil {
+				t.Fatalf("put %s: %v", suffix, err)
+			}
+		}
+		first, err := lister.ListAfter(ctx, prefix, "", 2)
+		if err != nil {
+			t.Fatalf("first page: %v", err)
+		}
+		if want := []string{prefix + "a", prefix + "b"}; !reflect.DeepEqual(first, want) {
+			t.Fatalf("first page = %v, want %v", first, want)
+		}
+		second, err := lister.ListAfter(ctx, prefix, first[len(first)-1], 2)
+		if err != nil {
+			t.Fatalf("second page: %v", err)
+		}
+		if want := []string{prefix + "c", prefix + "d"}; !reflect.DeepEqual(second, want) {
+			t.Fatalf("second page = %v, want %v", second, want)
+		}
+		empty, err := lister.ListAfter(ctx, prefix, second[len(second)-1], 2)
+		if err != nil || len(empty) != 0 {
+			t.Fatalf("exhausted page = %v, %v; want empty", empty, err)
+		}
+		zero, err := lister.ListAfter(ctx, prefix, "", 0)
+		if err != nil || len(zero) != 0 {
+			t.Fatalf("zero-limit page = %v, %v; want empty", zero, err)
+		}
+	})
+
+	t.Run("transactional bounded prefix listing", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		prefix := mustPrefix(t, "tx-page", "items")
+		for _, suffix := range []string{"e", "a", "d", "b", "c"} {
+			if err := store.Put(ctx, prefix+suffix, []byte(suffix)); err != nil {
+				t.Fatalf("put %s: %v", suffix, err)
+			}
+		}
+		err := store.WithTx(ctx, func(tx storage.Tx) error {
+			lister, ok := tx.(storage.TxPrefixLister)
+			if !ok {
+				t.Fatal("transaction does not implement TxPrefixLister")
+				return nil
+			}
+			first, err := lister.ListAfter(ctx, prefix, "", 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{prefix + "a", prefix + "b"}; !reflect.DeepEqual(first, want) {
+				t.Fatalf("first page = %v, want %v", first, want)
+			}
+			cursor := first[len(first)-1]
+			for _, key := range first {
+				if err := tx.Delete(ctx, key); err != nil {
+					return err
+				}
+			}
+			second, err := lister.ListAfter(ctx, prefix, cursor, 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{prefix + "c", prefix + "d"}; !reflect.DeepEqual(second, want) {
+				t.Fatalf("second page after deletion = %v, want %v", second, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("transactional prefix pagination: %v", err)
 		}
 	})
 
@@ -496,6 +576,79 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 	})
 
+	t.Run("transactional timer prefix pagination", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		kvPrefix := mustPrefix(t, "timer-tx-page", "items")
+		for _, suffix := range []string{"d", "a", "c", "b"} {
+			if err := store.Put(ctx, kvPrefix+suffix, []byte(suffix)); err != nil {
+				t.Fatalf("put transactional KV %s: %v", suffix, err)
+			}
+		}
+		for _, key := range []string{"timers/page/01", "timers/page/02", "timers/page/03", "timers/page/04", "timers/page/05"} {
+			if err := store.PutTimer(ctx, key, time.Now(), []byte(key)); err != nil {
+				t.Fatalf("put %s: %v", key, err)
+			}
+		}
+		err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+			kvLister, ok := tx.(storage.TxPrefixLister)
+			if !ok {
+				t.Fatal("timer transaction does not implement TxPrefixLister")
+				return nil
+			}
+			kvFirst, err := kvLister.ListAfter(ctx, kvPrefix, "", 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{kvPrefix + "a", kvPrefix + "b"}; !reflect.DeepEqual(kvFirst, want) {
+				t.Fatalf("timer transaction KV first page = %v, want %v", kvFirst, want)
+			}
+			kvCursor := kvFirst[len(kvFirst)-1]
+			for _, key := range kvFirst {
+				if err := tx.Delete(ctx, key); err != nil {
+					return err
+				}
+			}
+			kvSecond, err := kvLister.ListAfter(ctx, kvPrefix, kvCursor, 2)
+			if err != nil {
+				return err
+			}
+			if want := []string{kvPrefix + "c", kvPrefix + "d"}; !reflect.DeepEqual(kvSecond, want) {
+				t.Fatalf("timer transaction KV second page = %v, want %v", kvSecond, want)
+			}
+			lister, ok := tx.(storage.TimerPrefixLister)
+			if !ok {
+				t.Fatalf("backend does not implement TimerPrefixLister")
+				return nil
+			}
+			first, err := lister.ListTimersAfter(ctx, "timers/page/", "", 2)
+			if err != nil {
+				return err
+			}
+			if len(first) != 2 || first[0] != "timers/page/01" || first[1] != "timers/page/02" {
+				t.Fatalf("first page = %v", first)
+			}
+			cursor := first[len(first)-1]
+			if err := tx.DeleteTimer(ctx, first[0]); err != nil {
+				return err
+			}
+			if err := tx.DeleteTimer(ctx, first[1]); err != nil {
+				return err
+			}
+			second, err := lister.ListTimersAfter(ctx, "timers/page/", cursor, 2)
+			if err != nil {
+				return err
+			}
+			if len(second) != 2 || second[0] != "timers/page/03" || second[1] != "timers/page/04" {
+				t.Fatalf("second page after deletion = %v", second)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("transactional pagination: %v", err)
+		}
+	})
+
 	t.Run("due timers ordered and limited", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()
@@ -748,6 +901,37 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		}
 	})
 
+	t.Run("expected timer claim fences payload and deadline generation", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		due := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
+		payload := []byte("generation-one")
+		if err := store.PutTimer(ctx, "expected", due, payload); err != nil {
+			t.Fatalf("put timer: %v", err)
+		}
+		claim := func(expectedDue time.Time, expectedData []byte) (bool, error) {
+			var claimed bool
+			err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+				var err error
+				claimed, err = tx.ClaimTimerExpected(ctx, "expected", "worker", time.Hour, expectedDue, expectedData)
+				return err
+			})
+			return claimed, err
+		}
+		if ok, err := claim(due, []byte("stale-payload")); err != nil || ok {
+			t.Fatalf("claim stale payload = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := claim(due.Add(-time.Second), payload); err != nil || ok {
+			t.Fatalf("claim stale deadline = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := claim(due, payload); err != nil || !ok {
+			t.Fatalf("claim matching generation = %v, %v; want true,nil", ok, err)
+		}
+		if ok, err := claim(due, payload); err != nil || ok {
+			t.Fatalf("claim already leased generation = %v, %v; want false,nil", ok, err)
+		}
+	})
+
 	t.Run("timer tx lease fencing and empty owner", func(t *testing.T) {
 		store := open(t)
 		ctx := context.Background()
@@ -783,6 +967,86 @@ func RunTimerContract(t *testing.T, open func(t *testing.T) storage.Store) {
 		})
 		if err != nil {
 			t.Fatalf("timer tx fencing: %v", err)
+		}
+
+		// Expired owners cannot commit deletes even before another worker
+		// reclaims the timer.
+		if err := store.PutTimer(ctx, "expired-owner", due, []byte("x")); err != nil {
+			t.Fatalf("put expired-owner timer: %v", err)
+		}
+		if ok, err := store.ClaimTimer(ctx, "expired-owner", "w1", time.Hour); err != nil || !ok {
+			t.Fatalf("claim expired-owner timer = %v, %v", ok, err)
+		}
+		err = store.WithTimer(ctx, func(tx storage.TimerTx) error {
+			ok, err := tx.DeleteTimerOwnedBefore(ctx, "expired-owner", "w1", time.Now().UTC().Add(2*time.Hour))
+			if err != nil {
+				return err
+			}
+			if ok {
+				return fmt.Errorf("expired owner deleted timer")
+			}
+			if _, err := tx.GetTimer(ctx, "expired-owner"); err != nil {
+				return fmt.Errorf("expired timer disappeared: %w", err)
+			}
+			ok, err = tx.DeleteTimerOwnedBefore(ctx, "expired-owner", "w1", time.Now().UTC())
+			if err != nil || !ok {
+				return fmt.Errorf("live owner delete = %v, %v; want true,nil", ok, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("timer tx live-lease fencing: %v", err)
+		}
+
+	})
+
+	t.Run("release live timer claim without deleting timer", func(t *testing.T) {
+		store := open(t)
+		ctx := context.Background()
+		due := time.Now().UTC().Add(-time.Minute)
+		if err := store.PutTimer(ctx, "release-live", due, []byte("preserve-me")); err != nil {
+			t.Fatalf("put timer: %v", err)
+		}
+		if ok, err := store.ClaimTimer(ctx, "release-live", "worker-a", time.Hour); err != nil || !ok {
+			t.Fatalf("claim timer = %v, %v; want true,nil", ok, err)
+		}
+		release := func(owner string, now time.Time) (bool, error) {
+			var released bool
+			err := store.WithTimer(ctx, func(tx storage.TimerTx) error {
+				releaser, ok := tx.(storage.TimerClaimReleaser)
+				if !ok {
+					return fmt.Errorf("timer transaction does not implement TimerClaimReleaser")
+				}
+				var err error
+				released, err = releaser.ReleaseTimerClaimBefore(ctx, "release-live", owner, now)
+				return err
+			})
+			return released, err
+		}
+		if ok, err := release("wrong-owner", time.Now().UTC()); err != nil || ok {
+			t.Fatalf("wrong-owner release = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := release("worker-a", time.Now().UTC().Add(2*time.Hour)); err != nil || ok {
+			t.Fatalf("expired release = %v, %v; want false,nil", ok, err)
+		}
+		if ok, err := release("", time.Now().UTC()); !errors.Is(err, storage.ErrTimerOwnerEmpty) || ok {
+			t.Fatalf("empty-owner release = %v, %v; want false,ErrTimerOwnerEmpty", ok, err)
+		}
+		if ok, err := release("worker-a", time.Time{}); err == nil || ok {
+			t.Fatalf("zero-time release = %v, %v; want false and validation error", ok, err)
+		}
+		if ok, err := release("worker-a", time.Now().UTC()); err != nil || !ok {
+			t.Fatalf("live release = %v, %v; want true,nil", ok, err)
+		}
+		timers, err := store.DueTimers(ctx, time.Now().UTC(), 10)
+		if err != nil {
+			t.Fatalf("due timers after release: %v", err)
+		}
+		if len(timers) != 1 || timers[0].Key != "release-live" || timers[0].Owner != "" || !timers[0].LeaseExpiresAt.IsZero() || string(timers[0].Data) != "preserve-me" {
+			t.Fatalf("timer after release = %#v; want preserved, unclaimed timer", timers)
+		}
+		if ok, err := store.ClaimTimer(ctx, "release-live", "worker-b", time.Hour); err != nil || !ok {
+			t.Fatalf("replacement claim = %v, %v; want true,nil", ok, err)
 		}
 	})
 }

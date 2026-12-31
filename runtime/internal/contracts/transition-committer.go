@@ -51,6 +51,25 @@ type TransitionCommitter interface {
 	ClaimFencingByOwner(ctx context.Context, ownerID string) error
 }
 
+// ClaimedTransitionCommitter atomically persists an execution transition only
+// while the exact dispatch intent for the transitioning capability is still
+// held by the worker. Runtime-owner and capability-claim fences share the
+// snapshot transaction.
+type ClaimedTransitionCommitter interface {
+	SaveClaimedTransition(ctx context.Context, execution *executionmodel.Execution, capabilityID, attemptID core.ID, claimOwner, runtimeOwnerID string, ownerRevision uint64) error
+}
+
+// DispatchLeaseRenewer extends an active dispatch claim without reviving an
+// expired or replaced owner.
+type DispatchLeaseRenewer interface {
+	RenewDispatchIntent(ctx context.Context, executionID, capabilityID, attemptID core.ID, owner string, lease time.Duration) error
+}
+
+// FencedDispatchLeaseRenewer additionally binds renewal to the runtime owner lease.
+type FencedDispatchLeaseRenewer interface {
+	RenewDispatchIntentFenced(ctx context.Context, executionID, capabilityID, attemptID core.ID, owner string, lease time.Duration, runtimeOwnerID string, revision uint64) error
+}
+
 // FencedDispatchCommitter binds dispatch claim and completion writes to the
 // current runtime-owner lease in the same transaction as each intent mutation.
 type FencedDispatchCommitter interface {

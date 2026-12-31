@@ -198,6 +198,9 @@ func (r *Resolver) installedSatisfying(ctx context.Context, req Requirement) (*I
 	if semverselect.IsExactVersion(req.Version) {
 		installed, err := r.store.Get(ctx, req.Type, req.Version)
 		if err == nil && installed != nil {
+			if err := VerifyInstalled(ctx, r.store, installed); err != nil {
+				return nil, false, err
+			}
 			return installed, true, nil
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {

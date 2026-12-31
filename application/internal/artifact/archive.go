@@ -2,7 +2,11 @@ package artifact
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +19,29 @@ import (
 var (
 	// ErrManifestInvalid is returned when an artifact manifest is invalid.
 	ErrManifestInvalid = errors.New("invalid artifact manifest")
+	// ErrArchiveLimitExceeded identifies an archive that exceeds a host-configured resource ceiling.
+	ErrArchiveLimitExceeded = errors.New("archive resource limit exceeded")
 )
+
+// ArchiveLimits bounds hostile archive metadata and expanded payloads. A zero
+// field disables that individual ceiling; negative values are rejected. Hosts
+// should derive values from their approved resource policy rather than relying
+// on package-controlled metadata.
+type ArchiveLimits struct {
+	MaxEntries      int
+	MaxArchiveBytes int64
+	MaxTotalBytes   int64
+	MaxFileBytes    int64
+	MaxPathBytes    int
+	MaxPathDepth    int
+}
+
+func (l ArchiveLimits) validate() error {
+	if l.MaxEntries < 0 || l.MaxArchiveBytes < 0 || l.MaxTotalBytes < 0 || l.MaxFileBytes < 0 || l.MaxPathBytes < 0 || l.MaxPathDepth < 0 {
+		return fmt.Errorf("%w: archive limits cannot be negative", ErrArchiveLimitExceeded)
+	}
+	return nil
+}
 
 // IsArchive reports whether path is a gzip-compressed tarball.
 func IsArchive(path string) bool {
@@ -45,12 +71,40 @@ func IsArchive(path string) bool {
 // so a hostile name cannot escape even if the destination tree changes during
 // extraction.
 func ExtractTarGz(archivePath, dst string) error {
-	f, err := os.Open(archivePath)
+	return ExtractTarGzWithLimits(archivePath, dst, ArchiveLimits{})
+}
+
+// ExtractTarGzWithLimits extracts an archive while enforcing host-owned limits.
+// All limits are checked during preflight before the destination is modified,
+// then rechecked while streaming the second pass.
+func ExtractTarGzWithLimits(archivePath, dst string, limits ArchiveLimits) error {
+	return ExtractTarGzContextWithLimits(context.Background(), archivePath, dst, limits)
+}
+
+// ExtractTarGzContextWithLimits extracts an archive with host-owned resource limits
+// and stops promptly when ctx is cancelled, including during gzip decompression
+// and file-body streaming. Cancellation before extraction leaves dst untouched.
+func ExtractTarGzContextWithLimits(ctx context.Context, archivePath, dst string, limits ArchiveLimits) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := limits.validate(); err != nil {
+		return err
+	}
+	// Retain one safely opened archive descriptor across preflight and
+	// extraction. Reopening archivePath after validation would permit a path
+	// replacement to substitute different bytes between the two passes.
+	archiveFile, _, err := openRegularSource(archivePath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
+	defer archiveFile.Close()
+	if _, _, err := inspectArchive(ctx, archiveFile, limits); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
@@ -60,36 +114,96 @@ func ExtractTarGz(archivePath, dst string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: destination %q is a symbolic link", ErrManifestInvalid, dst)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%w: destination %q is not a directory", ErrManifestInvalid, dst)
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: destination %q is not a real directory", ErrManifestInvalid, dst)
 	}
 	root, err := os.OpenRoot(dst)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	return extractTarGzAtRootAndDigest(ctx, archiveFile, root, limits, "")
+}
+
+// ExtractTarGzContextWithLimitsAtRoot extracts into a retained directory handle.
+// Replacing the path used to open root cannot redirect extracted files.
+func ExtractTarGzContextWithLimitsAtRoot(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits) error {
+	return ExtractTarGzContextWithLimitsAtRootAndDigest(ctx, archivePath, root, limits, "")
+}
+
+// ExtractTarGzContextWithLimitsAtRootAndDigest verifies the compressed bytes
+// consumed by extraction. The destination must remain unpublished until success.
+func ExtractTarGzContextWithLimitsAtRootAndDigest(ctx context.Context, archivePath string, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
+	archiveFile, _, err := openRegularSource(archivePath)
+	if err != nil {
+		return err
+	}
+	defer archiveFile.Close()
+	return extractTarGzAtRootAndDigest(ctx, archiveFile, root, limits, expectedDigest)
+}
+
+func extractTarGzAtRootAndDigest(ctx context.Context, f *os.File, root *os.Root, limits ArchiveLimits, expectedDigest string) error {
+	var expectedHex string
+	if expectedDigest != "" {
+		var err error
+		expectedHex, err = canonicalFileDigest(expectedDigest)
+		if err != nil {
+			return err
+		}
+	}
+	if root == nil {
+		return errors.New("archive extraction root is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := limits.validate(); err != nil {
+		return err
+	}
+	if f == nil {
+		return errors.New("archive file is nil")
+	}
 
 	// Pass one validates every header and computes the common prefix without
 	// retaining file bodies. Keeping only metadata makes memory use proportional
 	// to the number of entries, not the total uncompressed archive size.
-	entries, prefix, err := inspectArchive(f)
+	entries, prefix, err := inspectArchive(ctx, f, limits)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	// Rewind the same open file descriptor and stream each body directly to its
 	// confined destination. Reopening by path here would introduce an avoidable
 	// path-replacement race between validation and extraction.
-	tr, gz, err := newTarReader(f)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	hasher := sha256.New()
+	counter := &archiveHashWriter{writer: hasher}
+	var compressed io.Reader = f
+	if limits.MaxArchiveBytes > 0 {
+		compressed = &archiveByteLimitReader{reader: f, remaining: limits.MaxArchiveBytes}
+	}
+	raw := bufio.NewReader(io.TeeReader(compressed, counter))
+	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: raw})
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
+	gz.Multistream(false)
+	tr := tar.NewReader(gz)
 
+	var extractedBytes int64
 	for index, expected := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hdr, err := tr.Next()
 		if err != nil {
 			return fmt.Errorf("read archive entry %d during extraction: %w", index+1, err)
@@ -116,6 +230,13 @@ func ExtractTarGz(archivePath, dst string) error {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
+			if limits.MaxFileBytes > 0 && expected.size > limits.MaxFileBytes {
+				return fmt.Errorf("%w: file %q declares %d bytes (limit %d)", ErrArchiveLimitExceeded, rel, expected.size, limits.MaxFileBytes)
+			}
+			if limits.MaxTotalBytes > 0 && (expected.size > limits.MaxTotalBytes-extractedBytes) {
+				return fmt.Errorf("%w: expanded bytes exceed %d", ErrArchiveLimitExceeded, limits.MaxTotalBytes)
+			}
+			extractedBytes += expected.size
 			if err := ensureArchiveDir(root, path.Dir(rel)); err != nil {
 				return err
 			}
@@ -128,7 +249,7 @@ func ExtractTarGz(archivePath, dst string) error {
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.CopyN(out, tr, expected.size)
+			_, copyErr := copyArchiveEntry(ctx, out, tr, expected.size)
 			closeErr := out.Close()
 			if copyErr != nil {
 				return fmt.Errorf("extract archive entry %q: %w", rel, copyErr)
@@ -147,7 +268,69 @@ func ExtractTarGz(archivePath, dst string) error {
 		}
 		return fmt.Errorf("finish archive extraction: %w", err)
 	}
+	// Finish the first gzip member so its checksum is verified. Hash trailing
+	// raw bytes without decompressing additional members or expanding them.
+	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, r: gz}); err != nil {
+		return fmt.Errorf("finish compressed archive: %w", err)
+	}
+	if _, err := io.Copy(io.Discard, raw); err != nil {
+		return fmt.Errorf("read trailing archive bytes: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return fmt.Errorf("finish compressed archive: %w", err)
+	}
+	if expectedHex != "" {
+		info, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("stat extracted archive: %w", err)
+		}
+		if counter.count != info.Size() {
+			return fmt.Errorf("%w: extraction consumed %d of %d archive bytes", ErrChecksumMismatch, counter.count, info.Size())
+		}
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual != expectedHex {
+			return fmt.Errorf("%w: extracted archive hashes to sha256:%s", ErrChecksumMismatch, actual)
+		}
+	}
 	return nil
+}
+
+type archiveHashWriter struct {
+	writer io.Writer
+	count  int64
+}
+type archiveByteLimitReader struct {
+	reader    io.Reader
+	remaining int64
+}
+
+func (r *archiveByteLimitReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.remaining > 0 {
+		if int64(len(p)) > r.remaining {
+			p = p[:int(r.remaining)]
+		}
+		n, err := r.reader.Read(p)
+		r.remaining -= int64(n)
+		return n, err
+	}
+	// Probe one byte only after the configured ceiling is consumed. This
+	// distinguishes an archive exactly at the limit from one that grew after
+	// preflight, without allowing unbounded additional input to be consumed.
+	var probe [1]byte
+	n, err := r.reader.Read(probe[:])
+	if n > 0 {
+		return 0, fmt.Errorf("%w: compressed archive exceeds configured byte limit", ErrArchiveLimitExceeded)
+	}
+	return 0, err
+}
+
+func (w *archiveHashWriter) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p)
+	w.count += int64(n)
+	return n, err
 }
 
 type archiveEntryMetadata struct {
@@ -157,26 +340,64 @@ type archiveEntryMetadata struct {
 	size int64
 }
 
-func newTarReader(f *os.File) (*tar.Reader, *gzip.Reader, error) {
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+// copyArchiveEntry applies cancellation checks while streaming an entry body.
+func copyArchiveEntry(ctx context.Context, dst io.Writer, src io.Reader, size int64) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return io.CopyN(dst, contextReader{ctx: ctx, r: src}, size)
+}
+
+func newTarReader(ctx context.Context, f *os.File) (*tar.Reader, *gzip.Reader, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, err
 	}
-	gz, err := gzip.NewReader(f)
+	gz, err := gzip.NewReader(contextReader{ctx: ctx, r: f})
 	if err != nil {
 		return nil, nil, err
 	}
 	return tar.NewReader(gz), gz, nil
 }
 
-func inspectArchive(f *os.File) ([]archiveEntryMetadata, string, error) {
-	tr, gz, err := newTarReader(f)
+func inspectArchive(ctx context.Context, f *os.File, limits ArchiveLimits) ([]archiveEntryMetadata, string, error) {
+	if limits.MaxArchiveBytes > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, "", fmt.Errorf("stat compressed archive: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, "", fmt.Errorf("%w: compressed archive is not a regular file", ErrManifestInvalid)
+		}
+		if info.Size() > limits.MaxArchiveBytes {
+			return nil, "", fmt.Errorf("%w: compressed archive is %d bytes (limit %d)", ErrArchiveLimitExceeded, info.Size(), limits.MaxArchiveBytes)
+		}
+	}
+	tr, gz, err := newTarReader(ctx, f)
 	if err != nil {
 		return nil, "", err
 	}
 	defer gz.Close()
 
 	var entries []archiveEntryMetadata
+	seen := make(map[string]byte)
+	hasDescendant := make(map[string]bool)
+	var expandedBytes int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
@@ -190,6 +411,41 @@ func inspectArchive(f *os.File) ([]archiveEntryMetadata, string, error) {
 		clean := filepath.ToSlash(hdr.Name)
 		if err := checkArchiveName(clean); err != nil {
 			return nil, "", err
+		}
+		if limits.MaxEntries > 0 && len(entries) >= limits.MaxEntries {
+			return nil, "", fmt.Errorf("%w: entry count exceeds %d", ErrArchiveLimitExceeded, limits.MaxEntries)
+		}
+		if limits.MaxPathBytes > 0 && len(clean) > limits.MaxPathBytes {
+			return nil, "", fmt.Errorf("%w: path %q is %d bytes (limit %d)", ErrArchiveLimitExceeded, clean, len(clean), limits.MaxPathBytes)
+		}
+		if limits.MaxPathDepth > 0 && archivePathDepth(clean) > limits.MaxPathDepth {
+			return nil, "", fmt.Errorf("%w: path %q exceeds depth %d", ErrArchiveLimitExceeded, clean, limits.MaxPathDepth)
+		}
+		normalizedName := strings.TrimSuffix(clean, "/")
+		if _, exists := seen[normalizedName]; exists {
+			return nil, "", fmt.Errorf("%w: duplicate archive entry %q", ErrManifestInvalid, normalizedName)
+		}
+		for parent := path.Dir(normalizedName); parent != "."; parent = path.Dir(parent) {
+			if parentType, exists := seen[parent]; exists && parentType != tar.TypeDir {
+				return nil, "", fmt.Errorf("%w: archive entry %q is nested beneath non-directory %q", ErrManifestInvalid, normalizedName, parent)
+			}
+			hasDescendant[parent] = true
+		}
+		if (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) && hasDescendant[normalizedName] {
+			return nil, "", fmt.Errorf("%w: archive file %q conflicts with an existing child path", ErrManifestInvalid, normalizedName)
+		}
+		seen[normalizedName] = hdr.Typeflag
+		if hdr.Size < 0 {
+			return nil, "", fmt.Errorf("%w: archive entry %q has negative size", ErrManifestInvalid, clean)
+		}
+		if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
+			if limits.MaxFileBytes > 0 && hdr.Size > limits.MaxFileBytes {
+				return nil, "", fmt.Errorf("%w: file %q declares %d bytes (limit %d)", ErrArchiveLimitExceeded, clean, hdr.Size, limits.MaxFileBytes)
+			}
+			if limits.MaxTotalBytes > 0 && hdr.Size > limits.MaxTotalBytes-expandedBytes {
+				return nil, "", fmt.Errorf("%w: expanded bytes exceed %d", ErrArchiveLimitExceeded, limits.MaxTotalBytes)
+			}
+			expandedBytes += hdr.Size
 		}
 		entries = append(entries, archiveEntryMetadata{
 			name: clean,
@@ -217,6 +473,14 @@ func inspectArchive(f *os.File) ([]archiveEntryMetadata, string, error) {
 		}
 	}
 	return entries, prefix, nil
+}
+
+func archivePathDepth(name string) int {
+	trimmed := strings.TrimSuffix(name, "/")
+	if trimmed == "" {
+		return 0
+	}
+	return strings.Count(trimmed, "/") + 1
 }
 
 func topLevel(name string) string {

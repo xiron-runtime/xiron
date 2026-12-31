@@ -28,10 +28,9 @@ const DefaultDetachedDrainTimeout = 30 * time.Second
 // DefaultDispatchLease is how long an engine's claim on a dispatch intent lasts
 // before another worker may take the work over. It is added to the capability's
 // own timeout so a claim outlives the invocation it guards; a capability with no
-// declared timeout relies on the base lease alone. Claims are not renewed, so a
-// capability that runs longer than its lease can be dispatched a second time;
-// that is the documented cost of not renewing, and at-least-once dispatch
-// tolerates it.
+// declared timeout relies on the base lease alone. The engine renews the claim
+// while the invocation is active and cancels the invocation if ownership cannot
+// be confirmed before the lease's safety window closes.
 const DefaultDispatchLease = 30 * time.Second
 
 // dispatchCompleteTimeout bounds the bookkeeping call that releases an intent
@@ -39,6 +38,10 @@ const DefaultDispatchLease = 30 * time.Second
 // write, and it is deliberately detached from the invocation context so a
 // cancellation does not leave a claim behind.
 const dispatchCompleteTimeout = 5 * time.Second
+
+// errDispatchLeaseUnconfirmed marks an invocation whose durable claim could no longer be renewed.
+// Its result must not be committed: a replacement worker may already own the intent.
+var errDispatchLeaseUnconfirmed = errors.New("dispatch lease ownership could not be confirmed")
 
 type ExecutorEngine struct {
 	bus           contracts.EventBus
@@ -61,6 +64,7 @@ type ExecutorEngine struct {
 	// detachedDrainTimeout is how much of it a detached task may spend running
 	// after the instance stops accepting new work.
 	detachedDrainTimeout time.Duration
+	dispatchLease        time.Duration
 }
 
 // Option configures a ExecutorEngine at construction time.
@@ -88,6 +92,14 @@ func WithOwner(id string) Option {
 
 // WithLeaseRevision binds durable dispatch mutations to the manager's fencing
 // epoch, which remains stable across lease renewals.
+func WithDispatchLease(lease time.Duration) Option {
+	return func(e *ExecutorEngine) {
+		if lease > 0 {
+			e.dispatchLease = lease
+		}
+	}
+}
+
 func WithLeaseRevision(revision uint64) Option {
 	return func(e *ExecutorEngine) {
 		e.ownerRevision = revision
@@ -126,6 +138,9 @@ func NewExecutorEngine(bus contracts.EventBus, registry contracts.ExecutorRegist
 	e.ready = ready
 	e.semaphore = make(chan struct{}, maxConcurrency)
 	e.detachedDrainTimeout = detachedDrainTimeout
+	if e.dispatchLease <= 0 {
+		e.dispatchLease = DefaultDispatchLease
+	}
 	return e, nil
 }
 
@@ -200,7 +215,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	// capability, and a duplicate that loses the claim does nothing. The claim
 	// is released once this worker is done with the capability, whether it ran
 	// it, detached it, or failed to prepare it.
-	releaseClaim, claimed, err := e.claimDispatch(ctx, execution, capabilityID, policy)
+	claimCtx, releaseClaim, claimed, err := e.claimDispatch(invocationCtx, execution, capabilityID, policy)
 	if err != nil {
 		e.publishFailure(ctx, execution, capabilityID, err)
 		return
@@ -209,13 +224,14 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		return
 	}
 	defer releaseClaim()
+	invocationCtx = claimCtx
 
 	if policy.Detached() {
-		e.detachCapability(ctx, execution, capabilityID)
+		e.detachCapability(invocationCtx, execution, capabilityID)
 		return
 	}
 
-	resolvedConfig, err := node.Configurations.Resolve(ctx, resolver.CapabilityEnvironment{
+	resolvedConfig, err := node.Configurations.Resolve(invocationCtx, resolver.CapabilityEnvironment{
 		// The `params` variable always exposes the canonical snake_case keys,
 		// whether the capability's input reached it through authored camelCase
 		// assembly params or through structured mapping targets. A single
@@ -236,21 +252,37 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		},
 	})
 	if err != nil {
-		e.publishFailure(ctx, execution, capabilityID, fmt.Errorf("resolve configurations for capability %s: %w", capabilityID, err))
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, fmt.Errorf("resolve configurations for capability %s: %w", capabilityID, err))
 		return
 	}
 
-	if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+	if err := execution.RunTransition(func() error {
+		// Confirm only after acquiring the execution transition guard. A worker
+		// may wait behind another state transition long enough to lose its
+		// dispatch lease; confirming before the guard would authorize stale work.
+		if err := confirmDispatchOwnership(invocationCtx); err != nil {
+			return err
+		}
+		before := execution.Snapshot()
+		if err := execution.MarkCapabilityRunning(capabilityID); err != nil {
+			return err
+		}
+		if err := e.commitClaimedTransition(invocationCtx, execution); err != nil {
+			execution.Restore(before)
+			return err
+		}
+		return nil
+	}); err != nil {
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
-	if err := e.bus.Publish(ctx, event.New(event.CapabilityStarted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityStartedPayload{})); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+	if err := e.bus.Publish(invocationCtx, event.New(event.CapabilityStarted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityStartedPayload{})); err != nil {
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 	cr, err := e.registry.Resolve(node.Capability.Type)
 	if err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
 
@@ -291,7 +323,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		func(retry retryNotice) error {
 			// The retry is announced before the lifecycle commits anything, in
 			// both modes. The intent is progress, not a new execution.
-			_ = e.bus.Publish(ctx, event.New(event.CapabilityRetry, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityRetryPayload{
+			_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityRetry, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityRetryPayload{
 				Attempt: retry.attempt, NextAttempt: retry.nextAttempt,
 				Delay: retry.delay.String(), Message: retry.err.Error(),
 			}))
@@ -300,11 +332,17 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 				return nil
 			}
 			nextAttemptAt := time.Now().UTC().Add(retry.delay)
-			if err := e.waitLifecycle.BeginRetryWait(ctx, execution.ID, capabilityID, nextAttemptAt); err != nil {
+			if err := e.waitLifecycle.BeginRetryWait(invocationCtx, execution.ID, capabilityID, nextAttemptAt); err != nil {
 				return fmt.Errorf("begin retry wait for capability %s: %w", capabilityID, err)
 			}
 			return errRetryDeferred
 		})
+	// A runtime is allowed to return after cancellation (for example, when it
+	// cannot interrupt an external operation). Never let that late outcome
+	// mutate the execution after the dispatch claim has been lost.
+	if errors.Is(context.Cause(invocationCtx), errDispatchLeaseUnconfirmed) {
+		return
+	}
 	if err != nil {
 		// A deferred retry is not an outcome: its worker and dispatch claim are
 		// released by the surrounding defers, and no terminal event is emitted.
@@ -320,18 +358,18 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	}
 	if suspend != nil {
 		if e.waitLifecycle == nil {
-			e.publishFailure(ctx, execution, capabilityID, ErrSuspendLifecycleUnavailable)
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, ErrSuspendLifecycleUnavailable)
 			return
 		}
 		spec, err := waitSpecFromSuspend(suspend)
 		if err != nil {
-			e.publishFailure(ctx, execution, capabilityID, err)
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 			return
 		}
 		// EnterWait uses the engine's context, not the attempt context: the
 		// wait must survive an attempt whose deadline or cancellation ended.
-		if err := e.waitLifecycle.EnterWait(ctx, execution.ID, capabilityID, spec); err != nil {
-			e.publishFailure(ctx, execution, capabilityID, err)
+		if err := e.waitLifecycle.EnterWait(invocationCtx, execution.ID, capabilityID, spec); err != nil {
+			e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 			return
 		}
 		// Entering a wait is not a completion and produces no new event.
@@ -340,11 +378,59 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 	if output == nil {
 		output = map[string]any{}
 	}
-	if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
-		e.publishFailure(ctx, execution, capabilityID, err)
+	if err := execution.RunTransition(func() error {
+		// As with the running transition, ownership must be checked after
+		// acquiring the guard so a queued completion cannot use an old renewal.
+		if err := confirmDispatchOwnership(invocationCtx); err != nil {
+			return err
+		}
+		before := execution.Snapshot()
+		if err := execution.MarkCapabilityCompleted(capabilityID, output); err != nil {
+			return err
+		}
+		if err := e.commitClaimedTransition(invocationCtx, execution); err != nil {
+			execution.Restore(before)
+			return err
+		}
+		return nil
+	}); err != nil {
+		e.publishClaimFailure(ctx, invocationCtx, execution, capabilityID, err)
 		return
 	}
-	_ = e.bus.Publish(ctx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+	_ = e.bus.Publish(invocationCtx, event.New(event.CapabilityCompleted, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCompletedPayload{Result: output}))
+}
+
+// commitClaimedTransition makes durable lifecycle state visible only after the
+// store atomically verifies runtime-owner fencing and the exact capability claim.
+func (e *ExecutorEngine) commitClaimedTransition(ctx context.Context, execution *exec.Execution) error {
+	if e.committer == nil {
+		return nil
+	}
+	identity, ok := exec.DispatchClaimFromContext(ctx)
+	if !ok {
+		return fmt.Errorf("durable execution transition has no dispatch claim identity")
+	}
+	committer, ok := e.committer.(contracts.ClaimedTransitionCommitter)
+	if !ok {
+		return fmt.Errorf("durable dispatch committer does not support atomic claimed transitions")
+	}
+	return committer.SaveClaimedTransition(ctx, execution, identity.CapabilityID, identity.AttemptID, identity.ClaimOwner, identity.RuntimeOwner, identity.OwnerRevision)
+}
+
+// confirmDispatchOwnership delegates to the execution domain so scheduler-owned
+// wait transitions can perform the same check while holding their transition guard.
+func confirmDispatchOwnership(ctx context.Context) error {
+	return exec.ConfirmDispatchOwnership(ctx)
+}
+
+// publishClaimFailure prevents a worker whose durable dispatch lease was lost
+// from recording a failure after ownership has moved to another worker. The
+// outer engine context is retained for event delivery when the claim is valid.
+func (e *ExecutorEngine) publishClaimFailure(ctx, claimCtx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
+	if errors.Is(context.Cause(claimCtx), errDispatchLeaseUnconfirmed) {
+		return
+	}
+	e.publishFailure(ctx, execution, capabilityID, err)
 }
 
 // claimDispatch takes ownership of the persisted dispatch intent for one ready
@@ -359,16 +445,29 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 // under a live lease; the caller must then do nothing, because another worker
 // owns the work. Without a committer it reports claimed=true and a no-op
 // release, which is how the non-durable modes keep their existing behavior.
-func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Execution, capabilityID core.ID, policy invocation) (func(), bool, error) {
+func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Execution, capabilityID core.ID, policy invocation) (context.Context, func(), bool, error) {
 	if e.committer == nil {
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
-	// Capture the generation once. Another capability's wait resolution can
-	// rotate the shared execution between the claim and its completion; both
-	// operations must address the intent this worker actually claimed.
+
+	// Durable claims must remain owned for the full invocation. A committer
+	// that can claim but cannot renew would silently let long-running work lose
+	// its lease and execute concurrently with a replacement worker. Validate
+	// the appropriate renewal contract before acquiring the claim.
+	if e.ownerRevision != 0 {
+		if _, ok := e.committer.(contracts.FencedDispatchLeaseRenewer); !ok {
+			return nil, nil, false, fmt.Errorf("durable dispatch committer does not support fenced lease renewal")
+		}
+	} else if _, ok := e.committer.(contracts.DispatchLeaseRenewer); !ok {
+		return nil, nil, false, fmt.Errorf("durable dispatch committer does not support lease renewal")
+	}
 	attemptID, _ := execution.AttemptIdentity()
 	intent := exec.NewDispatchIntent(execution.ID, capabilityID, attemptID)
-	lease := DefaultDispatchLease
+	// Every claim gets a distinct token. The runtime owner remains the fencing
+	// identity, while the claim token prevents a late completion from an older
+	// worker deleting a newer claim created by the same engine.
+	claimOwner := e.owner + "/" + string(core.NewID("claim_"))
+	lease := e.dispatchLease
 	if policy.timeout > 0 {
 		lease += policy.timeout
 	}
@@ -377,39 +476,148 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	if e.ownerRevision != 0 {
 		fenced, ok := e.committer.(contracts.FencedDispatchCommitter)
 		if !ok {
-			return nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing")
+			return nil, nil, false, fmt.Errorf("durable dispatch committer does not support atomic owner fencing")
 		}
-		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, e.owner, lease, e.owner, e.ownerRevision)
+		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, claimOwner, lease, e.owner, e.ownerRevision)
 	} else {
 		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil {
-			return nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
+			return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
 		}
-		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, e.owner, lease)
+		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, claimOwner, lease)
 	}
 	if claimErr != nil {
-		return nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
+		return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
 	}
 	if !won {
-		return nil, false, nil
+		return ctx, func() {}, false, nil
 	}
-	return func() {
+
+	claimCtx, cancelClaim := context.WithCancelCause(ctx)
+	stopRenewal, renewalDone := make(chan struct{}), make(chan struct{})
+	renewer, canRenew := e.committer.(contracts.DispatchLeaseRenewer)
+	fencedRenewer, canRenewFenced := e.committer.(contracts.FencedDispatchLeaseRenewer)
+	interval := lease / 3
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	renew := func(renewCtx context.Context) error {
+		if e.ownerRevision != 0 {
+			return fencedRenewer.RenewDispatchIntentFenced(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease, e.owner, e.ownerRevision)
+		}
+		return renewer.RenewDispatchIntent(renewCtx, execution.ID, capabilityID, attemptID, claimOwner, lease)
+	}
+	claimCtx = exec.WithDispatchClaimIdentity(claimCtx, exec.DispatchClaimIdentity{
+		ExecutionID: execution.ID, CapabilityID: capabilityID, AttemptID: attemptID,
+		ClaimOwner: claimOwner, RuntimeOwner: e.owner, OwnerRevision: e.ownerRevision,
+	})
+	claimCtx = exec.WithDispatchOwnershipConfirmation(claimCtx, func(confirmCtx context.Context) error {
+		if err := renewDispatchLease(confirmCtx, interval, renew); err != nil {
+			cause := errors.Join(errDispatchLeaseUnconfirmed, err)
+			cancelClaim(cause)
+			return cause
+		}
+		return nil
+	})
+	if (e.ownerRevision == 0 && canRenew) || (e.ownerRevision != 0 && canRenewFenced) {
+		go func() {
+			defer close(renewalDone)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopRenewal:
+					return
+				case <-claimCtx.Done():
+					return
+				case <-ticker.C:
+					if err := renewDispatchLease(claimCtx, interval, renew); err != nil {
+						slog.Error("renew dispatch intent lease",
+							slog.String("execution_id", string(execution.ID)),
+							slog.String("capability_id", string(capabilityID)),
+							slog.String("error", err.Error()),
+						)
+						cancelClaim(errors.Join(errDispatchLeaseUnconfirmed, err))
+						return
+					}
+				}
+			}
+		}()
+	} else {
+		close(renewalDone)
+	}
+
+	return claimCtx, func() {
+		close(stopRenewal)
+		<-renewalDone
+		cancelClaim(nil)
 		completeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchCompleteTimeout)
 		defer cancel()
 		var completeErr error
 		if e.ownerRevision != 0 {
 			fenced := e.committer.(contracts.FencedDispatchCommitter)
-			completeErr = fenced.CompleteDispatchIntentFenced(completeCtx, execution.ID, capabilityID, attemptID, e.owner, e.owner, e.ownerRevision)
+			completeErr = fenced.CompleteDispatchIntentFenced(completeCtx, execution.ID, capabilityID, attemptID, claimOwner, e.owner, e.ownerRevision)
 		} else {
-			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, e.owner)
+			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, claimOwner)
 		}
-		if err := completeErr; err != nil {
+		if completeErr != nil {
 			slog.Error("complete dispatch intent",
 				slog.String("execution_id", string(execution.ID)),
 				slog.String("capability_id", string(capabilityID)),
-				slog.String("error", err.Error()),
+				slog.String("error", completeErr.Error()),
 			)
 		}
 	}, true, nil
+}
+
+// renewDispatchLease retries bounded transient storage failures while the
+// current lease still has a safety window. Ownership loss and runtime fencing
+// failures are terminal: retrying those could let a stale worker continue.
+func renewDispatchLease(ctx context.Context, interval time.Duration, renew func(context.Context) error) error {
+	if interval <= 0 {
+		return fmt.Errorf("dispatch lease renewal interval must be positive")
+	}
+	deadline := time.Now().Add(interval)
+	delay := min(interval/10, 100*time.Millisecond)
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	var lastErr error
+	for attempt := 0; attempt <= 5; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		renewCtx, cancel := context.WithTimeout(ctx, min(interval, 5*time.Second))
+		err := renew(renewCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, exec.ErrDispatchIntentLeaseLost) || errors.Is(err, storage.ErrOwnerConflict) {
+			return err
+		}
+		lastErr = err
+		if attempt == 5 {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		timer := time.NewTimer(min(delay, remaining))
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(delay*2, 100*time.Millisecond)
+	}
+	return fmt.Errorf("dispatch lease renewal retries exhausted: %w", lastErr)
 }
 
 // detachCapability announces that a capability's work is handed off to a separate
@@ -482,7 +690,12 @@ func (e *ExecutorEngine) invocationContext(ctx context.Context, execution *exec.
 // the cancelled scope would race the cancellation against delivery and could
 // drop the terminal event.
 func (e *ExecutorEngine) publishFailure(ctx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
-	if !execution.MarkCapabilityFailed(capabilityID, err) {
+	changed := false
+	_ = execution.RunTransition(func() error {
+		changed = execution.MarkCapabilityFailed(capabilityID, err)
+		return nil
+	})
+	if !changed {
 		return
 	}
 	_ = e.bus.Publish(ctx, event.New(event.CapabilityFailed, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityFailedPayload{Message: err.Error()}))
@@ -514,7 +727,12 @@ func (e *ExecutorEngine) publishStopped(ctx, scopeCtx context.Context, execution
 		e.publishFailure(ctx, execution, capabilityID, err)
 		return
 	}
-	if !execution.MarkCapabilityCancelled(capabilityID, err) {
+	changed := false
+	_ = execution.RunTransition(func() error {
+		changed = execution.MarkCapabilityCancelled(capabilityID, err)
+		return nil
+	})
+	if !changed {
 		return
 	}
 	_ = e.bus.Publish(ctx, event.New(event.CapabilityCancelled, execution.ID, execution.CorrelationID, capabilityID, event.CapabilityCancelledPayload{Message: err.Error()}))

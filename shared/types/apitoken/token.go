@@ -31,16 +31,8 @@ const (
 	// file is not available.
 	EnvToken = "XIRON_API_TOKEN"
 
-	// LegacyEnvToken is accepted as a fallback while existing deployments
-	// migrate their client configuration to XIRON_API_TOKEN.
-	LegacyEnvToken = "NEURON_API_TOKEN"
-
 	// EnvTokenFile overrides the token file path for clients and for the daemon.
 	EnvTokenFile = "XIRON_API_TOKEN_FILE"
-
-	// LegacyEnvTokenFile is accepted as a fallback while existing deployments
-	// migrate their client configuration to XIRON_API_TOKEN_FILE.
-	LegacyEnvTokenFile = "NEURON_API_TOKEN_FILE"
 
 	// AuthorizationHeader carries the bearer credential on every request.
 	AuthorizationHeader = "Authorization"
@@ -57,23 +49,14 @@ const (
 	generatedTokenBytes = 32
 )
 
-// TokenFromEnvironment returns the configured remote API token. The XIRON
-// variable always wins when both names are set; the NEURON name is a migration
-// fallback only.
+// TokenFromEnvironment returns the configured Xiron API token.
 func TokenFromEnvironment() string {
-	if value := strings.TrimSpace(os.Getenv(EnvToken)); value != "" {
-		return value
-	}
-	return strings.TrimSpace(os.Getenv(LegacyEnvToken))
+	return strings.TrimSpace(os.Getenv(EnvToken))
 }
 
-// TokenFileFromEnvironment returns an explicit token-file override, preferring
-// the XIRON namespace and falling back to the legacy NEURON namespace.
+// TokenFileFromEnvironment returns the configured Xiron token-file override.
 func TokenFileFromEnvironment() string {
-	if value := strings.TrimSpace(os.Getenv(EnvTokenFile)); value != "" {
-		return value
-	}
-	return strings.TrimSpace(os.Getenv(LegacyEnvTokenFile))
+	return strings.TrimSpace(os.Getenv(EnvTokenFile))
 }
 
 // TokenFilePath returns the token file that belongs to a Unix socket path. The

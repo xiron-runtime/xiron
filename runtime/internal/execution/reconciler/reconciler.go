@@ -155,35 +155,98 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("claim dispatch intents: %w", err)
 	}
 
+	// Claims cover the whole batch. Track the outstanding tail so cancellation
+	// cannot strand work until lease expiry.
+	outstanding := make([]*executionmodel.DispatchIntent, 0, len(intents))
+	for _, intent := range intents {
+		if intent != nil {
+			outstanding = append(outstanding, intent)
+		}
+	}
+	removeOutstanding := func(target *executionmodel.DispatchIntent) {
+		for i, candidate := range outstanding {
+			if candidate.ExecutionID == target.ExecutionID &&
+				candidate.CapabilityID == target.CapabilityID &&
+				candidate.AttemptID == target.AttemptID {
+				outstanding = append(outstanding[:i], outstanding[i+1:]...)
+				return
+			}
+		}
+	}
+	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		defer cancel()
+		// Iterate a snapshot because successful releases remove entries from the
+		// outstanding slice.
+		for _, candidate := range append([]*executionmodel.DispatchIntent(nil), outstanding...) {
+			if candidate == nil {
+				continue
+			}
+			if protected != nil &&
+				candidate.ExecutionID == protected.ExecutionID &&
+				candidate.CapabilityID == protected.CapabilityID &&
+				candidate.AttemptID == protected.AttemptID {
+				continue
+			}
+			exec, lookupErr := r.executions.Get(cleanupCtx, candidate.ExecutionID)
+			// Cleanup must fail closed. A failed or empty ownership lookup is
+			// not evidence that this instance owns the claim; releasing it could
+			// mutate another instance's durable dispatch intent.
+			if lookupErr != nil || exec == nil {
+				r.cfg.Logger.Warn("retain dispatch claim because ownership could not be verified",
+					slog.String("instance", string(r.cfg.InstanceID)),
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.Any("lookup_error", lookupErr))
+				continue
+			}
+			if exec.InstanceID != r.cfg.InstanceID {
+				r.cfg.Logger.Error("foreign dispatch intent returned by claim",
+					slog.String("instance", string(r.cfg.InstanceID)),
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.String("owner_instance", string(exec.InstanceID)))
+				continue
+			}
+			if releaseErr := r.claims.ReleaseDispatchIntentFenced(cleanupCtx, candidate.ExecutionID, candidate.CapabilityID, candidate.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
+				r.cfg.Logger.Error("release outstanding dispatch claim",
+					slog.String("execution_id", string(candidate.ExecutionID)),
+					slog.String("error", releaseErr.Error()))
+				continue
+			}
+			removeOutstanding(candidate)
+		}
+	}
+
 	for _, intent := range intents {
 		if intent == nil {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
+			releaseOutstanding(ctx, nil)
 			return err
 		}
 		exec, err := r.executions.Get(ctx, intent.ExecutionID)
-		if err != nil {
-			// The claim is still held by this pass. Release it so the intent
-			// remains discoverable instead of waiting for lease expiry.
-			r.cfg.Logger.Warn("load execution for dispatch reconciliation",
+		if err != nil || exec == nil {
+			if err == nil {
+				err = errors.New("execution lookup returned nil execution")
+			}
+			r.cfg.Logger.Warn("retain dispatch claim because ownership lookup failed",
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("error", err.Error()))
-			if releaseErr := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); releaseErr != nil {
-				r.cfg.Logger.Error("release dispatch claim after lookup failure",
-					slog.String("execution_id", string(intent.ExecutionID)),
-					slog.String("error", releaseErr.Error()))
+			if ctx.Err() != nil {
+				releaseOutstanding(ctx, nil)
+				return ctx.Err()
 			}
+			// A failed lookup cannot establish instance ownership. Keep the
+			// claim leased; the final cleanup pass retries only after a fresh
+			// detached lookup and releases it only if ownership is proven.
 			continue
 		}
 		if exec.InstanceID != r.cfg.InstanceID {
-			// The store filter is the sole foreign-filter authority. Do not
-			// release or publish here: that would mutate another instance's
-			// claim or leak Params onto this instance's bus.
 			r.cfg.Logger.Error("foreign dispatch intent returned by claim",
 				slog.String("instance", string(r.cfg.InstanceID)),
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("owner_instance", string(exec.InstanceID)))
+			releaseOutstanding(ctx, intent)
 			return nil
 		}
 		if err := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); err != nil {
@@ -193,10 +256,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				slog.String("error", err.Error()))
 			continue
 		}
-		// Cancellation can land while the release is in flight. The claim is
-		// already released, so stop here rather than announce work during
-		// shutdown; the intent stays discoverable for the next host.
+		removeOutstanding(intent)
 		if err := ctx.Err(); err != nil {
+			releaseOutstanding(ctx, nil)
 			return err
 		}
 		ready := event.New(
@@ -208,15 +270,19 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		)
 		if err := r.bus.Publish(ctx, ready); err != nil {
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+				releaseOutstanding(ctx, nil)
 				return err
 			}
-			// Release already succeeded, so the ready index still points at
-			// this intent and the next tick can retry the announcement.
 			r.cfg.Logger.Error("publish reconciled capability readiness",
 				slog.String("execution_id", string(exec.ID)),
 				slog.String("capability_id", string(intent.CapabilityID)),
 				slog.String("error", err.Error()))
 		}
+	}
+	if len(outstanding) > 0 {
+		// A failed in-band release gets one final bounded retry. The claim
+		// remains discoverable and is never published unless release succeeds.
+		releaseOutstanding(ctx, nil)
 	}
 	return nil
 }

@@ -26,6 +26,8 @@ type subscription struct {
 	bus         *Bus
 	mu          sync.RWMutex
 	closed      bool
+	done        chan struct{}
+	closeOnce   sync.Once
 }
 
 func (s *subscription) Events() <-chan Event { return s.channel }
@@ -40,19 +42,27 @@ func (s *subscription) deliver(ctx context.Context, event Event) error {
 	select {
 	case s.channel <- event:
 		return nil
+	case <-s.done:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
 func (s *subscription) closeLocal() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.closed = true
-	close(s.channel)
+	// Serialize the entire close operation, not just the done signal. Concurrent
+	// Bus.Close and Subscription.Close calls must not return before Events closes.
+	s.closeOnce.Do(func() {
+		// Wake blocked deliveries before waiting for their read locks.
+		close(s.done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed {
+			return
+		}
+		s.closed = true
+		close(s.channel)
+	})
 }
 
 type Bus struct {
@@ -114,7 +124,7 @@ func newSubscription(buffer int) *subscription {
 	if buffer <= 0 {
 		buffer = 64
 	}
-	return &subscription{channel: make(chan Event, buffer)}
+	return &subscription{channel: make(chan Event, buffer), done: make(chan struct{})}
 }
 
 func (b *Bus) Publish(ctx context.Context, event Event) error {

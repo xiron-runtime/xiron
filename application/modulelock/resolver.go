@@ -336,19 +336,23 @@ func (r *Resolver) search(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		nextSelected := cloneSelected(selected)
-		nextSelected[nextID] = candidate
-		nextConstraints := cloneConstraints(constraints)
 		if len(candidate.Module.Dependencies) > maxResolverDependencies {
 			lastErr = fmt.Errorf("%w: %s@%s declares %d dependencies; maximum is %d", ErrResolutionLimit, nextID, candidate.Module.Version, len(candidate.Module.Dependencies), maxResolverDependencies)
 			continue
 		}
-		for dependency, constraint := range candidate.Module.Dependencies {
-			nextConstraints[dependency] = append(nextConstraints[dependency], Requirement{Version: constraint})
-		}
-		if requirementCount(nextConstraints) > maxResolverRequirements {
+		// Check the aggregate edge budget before cloning constraint maps or
+		// appending dependency requirements. This prevents an oversized graph
+		// from allocating its full expanded representation before rejection.
+		currentRequirements := requirementCount(constraints)
+		if len(candidate.Module.Dependencies) > maxResolverRequirements-currentRequirements {
 			lastErr = fmt.Errorf("%w: dependency requirement count exceeds %d", ErrResolutionLimit, maxResolverRequirements)
 			continue
+		}
+		nextSelected := cloneSelected(selected)
+		nextSelected[nextID] = candidate
+		nextConstraints := cloneConstraints(constraints)
+		for dependency, constraint := range candidate.Module.Dependencies {
+			nextConstraints[dependency] = append(nextConstraints[dependency], Requirement{Version: constraint})
 		}
 		if hasCandidateCycle(nextSelected) {
 			lastErr = ErrDependencyCycle

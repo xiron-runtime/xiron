@@ -295,8 +295,10 @@ func TestManagerFailsLiveInstancesAfterOwnershipLoss(t *testing.T) {
 	if _, err := store.AcquireOwnerLease(ctx, "replacement-owner", storage.OwnerRoleProject); err != nil {
 		t.Fatalf("acquire replacement owner lease: %v", err)
 	}
-	if manager.renewOwnerLease(ctx) {
-		t.Fatal("heartbeat reported continued ownership after lease transfer")
+	// Simulate a durable metadata transaction discovering that the cached
+	// lease has already been superseded, before the next heartbeat runs.
+	if err := manager.saveMetadata(ctx, recordFor(inst, StatusRunning)); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("saveMetadata after lease transfer = %v, want owner conflict", err)
 	}
 
 	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "live instance was not failed after ownership loss")

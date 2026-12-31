@@ -567,3 +567,19 @@ func TestConcurrentStopWaitsForSingleShutdown(t *testing.T) {
 		t.Fatalf("instance status = %s, want %s", got, StatusStopped)
 	}
 }
+
+// A stopped instance owns a cancelled context and closed event bus. It cannot
+// be restarted safely; callers must construct a fresh instance instead.
+func TestStartRejectsStoppedInstance(t *testing.T) {
+	store := newTestStore(t)
+	i := startBlockingInstance(t, store)
+	if err := i.Stop(); err != nil {
+		t.Fatalf("stop instance: %v", err)
+	}
+	if err := i.Start(); err == nil {
+		t.Fatal("Start() succeeded after Stop(); the instance context and bus are already closed")
+	}
+	if got := i.Status(); got != StatusStopped {
+		t.Fatalf("instance status = %s, want %s after rejected restart", got, StatusStopped)
+	}
+}

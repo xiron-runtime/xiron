@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -289,5 +290,14 @@ func TestResolverBoundsAggregateCandidateMetadata(t *testing.T) {
 	}, nil, maxResolverArchiveBytes, maxResolverTotalCandidates, 64)
 	if !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for aggregate metadata budget", err)
+	}
+}
+func TestResolverBoundsAggregateRootRequirementMetadata(t *testing.T) {
+	constraint := strings.Repeat("1", int(maxResolverRootRequirementBytes))
+	_, err := (&Resolver{Provider: candidateCatalog{}}).Resolve(context.Background(), map[string]Requirement{
+		"@acme/app": {Version: constraint},
+	}, nil)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for root metadata budget", err)
 	}
 }

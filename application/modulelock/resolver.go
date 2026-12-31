@@ -21,6 +21,7 @@ const (
 	maxResolverCandidates                   = 1024
 	maxResolverTotalCandidates              = 16384
 	maxResolverCandidateMetadataBytes int64 = 64 << 20
+	maxResolverRootRequirementBytes int64 = 4 << 20
 	maxResolverDependencies                 = 1024
 	maxResolverSearchStates                 = 100000
 	maxResolverRequirements                 = maxLockDependencyEdges
@@ -178,11 +179,16 @@ func (r *Resolver) resolveWithResourceBudgets(ctx context.Context, roots map[str
 	ctx = context.WithValue(ctx, resolverCandidateBudgetKey{}, newResolverCandidateBudget(candidateLimit, metadataLimit))
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))
+	var rootRequirementBytes int64
 	for id, requirement := range roots {
 		if err := ValidateID(id); err != nil {
 			return Lock{}, fmt.Errorf("root requirement: %w", err)
 		}
 		requirement.Version = strings.TrimSpace(requirement.Version)
+		rootRequirementBytes += int64(len(id)) + int64(len(requirement.Version)) + int64(len(requirement.SourceIdentity)) + 32
+		if rootRequirementBytes > maxResolverRootRequirementBytes {
+			return Lock{}, fmt.Errorf("%w: root requirement metadata exceeds %d bytes", ErrResolutionLimit, maxResolverRootRequirementBytes)
+		}
 		if requirement.Version == "" {
 			return Lock{}, fmt.Errorf("%w: %s has no explicit version constraint", ErrNoCandidate, id)
 		}

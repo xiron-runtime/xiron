@@ -288,14 +288,18 @@ func (s *Scheduler) Run(ctx context.Context) error {
 				return nil
 			}
 			if err := s.onExecutionStarted(ctx, received); err != nil {
-				s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err)
+				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
+					return failErr
+				}
 			}
 		case received, open := <-s.capabilityCompleted.Events():
 			if !open {
 				return nil
 			}
 			if err := s.onCapabilityCompleted(ctx, received); err != nil {
-				s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err)
+				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
+					return failErr
+				}
 			}
 		case received, open := <-s.capabilityFailed.Events():
 			if !open {
@@ -305,13 +309,17 @@ func (s *Scheduler) Run(ctx context.Context) error {
 			if !ok {
 				message = "capability execution failed"
 			}
-			s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, errors.New(message))
+			if err := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, errors.New(message)); errors.Is(err, storage.ErrOwnerConflict) {
+				return err
+			}
 		case received, open := <-s.capabilityDetached.Events():
 			if !open {
 				return nil
 			}
 			if err := s.onCapabilityDetached(ctx, received); err != nil {
-				s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err)
+				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
+					return failErr
+				}
 			}
 		}
 	}
@@ -725,15 +733,18 @@ func (s *Scheduler) completeIfDrained(ctx context.Context, execution *executionm
 // MarkFailed is called on the execution state; once the execution is terminal,
 // further capability completions are ignored (onCapabilityCompleted returns
 // early when execution.IsTerminal()).
-func (s *Scheduler) failExecutionTransition(ctx context.Context, execution *executionmodel.Execution, reason error, events *pendingEvents) {
+func (s *Scheduler) failExecutionTransition(ctx context.Context, execution *executionmodel.Execution, reason error, events *pendingEvents) error {
 	if !execution.MarkFailed(reason) {
-		return
+		return nil
 	}
 	s.scopes.Release(execution.ID)
 	// Commit the failure before announcing it. A failure whose durable record
 	// could not be written is logged rather than dropped: the in-memory outcome
 	// is still the truthful one, and publishing it lets watchers stop waiting.
 	if commitErr := s.commit(ctx, execution, nil); commitErr != nil {
+		if errors.Is(commitErr, storage.ErrOwnerConflict) {
+			return commitErr
+		}
 		if isDurableRace(commitErr) && s.waitStore != nil {
 			// A peer may have committed a newer revision; refresh from durable
 			// state instead of leaving this copy behind it.
@@ -750,34 +761,41 @@ func (s *Scheduler) failExecutionTransition(ctx context.Context, execution *exec
 		)
 	}
 	events.add(event.New(event.ExecutionFailed, execution.ID, execution.CorrelationID, "", event.ExecutionFailedPayload{Message: reason.Error()}))
+	return nil
 }
 
 // failExecutionGuarded is the top-level entry for a capability failure. It
 // loads the shared execution, takes exactly one transition guard, and publishes
 // the queued failure only after that guard is released.
-func (s *Scheduler) failExecutionGuarded(ctx context.Context, executionID core.ID, reason error) {
+func (s *Scheduler) failExecutionGuarded(ctx context.Context, executionID core.ID, reason error) error {
 	execution, loadErr := s.executions.Get(ctx, executionID)
 	if errors.Is(loadErr, storage.ErrNotFound) {
-		return
+		return nil
 	}
 	if loadErr != nil {
 		slog.Error("load execution for failure transition",
 			slog.String("execution_id", string(executionID)),
 			slog.String("error", loadErr.Error()),
 		)
-		return
+		return loadErr
 	}
 	var events pendingEvents
 	if err := execution.RunTransition(func() error {
-		s.failExecutionTransition(ctx, execution, reason, &events)
-		return nil
+		return s.failExecutionTransition(ctx, execution, reason, &events)
 	}); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			return err
+		}
 		slog.Error("run failure transition",
 			slog.String("execution_id", string(executionID)),
 			slog.String("error", err.Error()),
 		)
+		return err
 	}
-	_ = events.publish(ctx, s.bus)
+	if err := events.publish(ctx, s.bus); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Scheduler) closeSubscriptions() {

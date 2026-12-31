@@ -17,11 +17,11 @@ var (
 )
 
 const (
-	maxResolverModules      = maxLockModules
-	maxResolverCandidates   = 1024
-	maxResolverDependencies = 1024
-	maxResolverSearchStates = 100000
-	maxResolverRequirements = maxLockDependencyEdges
+	maxResolverModules            = maxLockModules
+	maxResolverCandidates         = 1024
+	maxResolverDependencies       = 1024
+	maxResolverSearchStates       = 100000
+	maxResolverRequirements       = maxLockDependencyEdges
 	maxResolverArchiveBytes int64 = 1 << 30
 )
 

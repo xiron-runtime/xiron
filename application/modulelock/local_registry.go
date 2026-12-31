@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	LocalManifestFile              = "xiron.module.json"
-	LocalArchiveSuffix             = ".xiron-module.tar.gz"
-	maxLocalManifest               = 4 << 20
-	maxLocalArchive                = 2 << 30
-	maxLocalReleases               = maxResolverCandidates
+	LocalManifestFile                  = "xiron.module.json"
+	LocalArchiveSuffix                 = ".xiron-module.tar.gz"
+	maxLocalManifest                   = 4 << 20
+	maxLocalArchive                    = 2 << 30
+	maxLocalReleases                   = maxResolverCandidates
 	maxLocalRegistryArchiveBytes int64 = 1 << 30
 )
 

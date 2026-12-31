@@ -20,7 +20,7 @@ func writeLocalModule(t *testing.T, root, id, version string) string {
 		t.Fatal(err)
 	}
 	archive := []byte("immutable module archive " + version)
-	if err := os.WriteFile(filepath.Join(dir, localArchiveFile("app")), archive, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, localArchiveFile(name)), archive, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	artifact := sha256.Sum256([]byte("executor " + version))

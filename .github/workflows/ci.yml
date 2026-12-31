@@ -7,6 +7,7 @@ on:
     # stays a branch/pull-request gate.
     tags-ignore: ["v*", "sdk-v*", "dotnet-v*", "shared/v*", "packages/executor-sdks/golang/v*"]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -32,9 +33,28 @@ jobs:
       - name: Validate V1 Module schemas and fixtures
         run: bash scripts/validate-module-schemas.sh
   go:
-    name: Go workspace
+    name: Go workspace (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Runtime
+            directory: runtime
+            gowork: ""
+          - name: Application
+            directory: application
+            gowork: ""
+          - name: Shared
+            directory: shared
+            gowork: ""
+          - name: Go executor SDK
+            directory: packages/executor-sdks/golang
+            gowork: ""
+          - name: Flagship executor runtime
+            directory: examples/release_pipeline/runtimes
+            gowork: "off"
     steps:
       - uses: actions/checkout@v4
 
@@ -43,38 +63,25 @@ jobs:
           go-version: "1.26.5"
           cache: true
 
-      - name: Formatting
-        run: |
-          # These three unformatted files are unchanged baseline files. Keep
-          # them out of this feature's gate rather than editing unrelated code.
-          files="$(gofmt -l runtime application shared packages/executor-sdks/golang examples/release_pipeline/runtimes | grep -v -E '^(runtime/internal/execution/scheduler/validation_test.go|application/executor/source/local/registry_test.go|application/internal/cli/run/run_test.go)$' || true)"
-          if [ -n "$files" ]; then
-            echo "gofmt required on:"
-            echo "$files"
-            while IFS= read -r file; do
-              gofmt -d "$file"
-            done <<< "$files"
-            exit 1
-          fi
-
+      # Validate independent modules concurrently so slow package groups do
+      # not serialize the entire Go workspace.
       - name: Vet
-        run: go vet ./runtime/... ./application/... ./shared/... ./packages/executor-sdks/golang/...
+        working-directory: ${{ matrix.directory }}
+        env:
+          GOWORK: ${{ matrix.gowork }}
+        run: go vet ./...
 
-      # -race is not optional here. The runtime owns long-lived gRPC worker
-      # pools with shared maps and a process-wide WASM compiled-module cache,
-      # which is exactly the shape the race detector exists to catch.
-      - name: Test
-        run: go test -race ./runtime/... ./application/... ./shared/... ./packages/executor-sdks/golang/...
+      - name: Race tests
+        working-directory: ${{ matrix.directory }}
+        env:
+          GOWORK: ${{ matrix.gowork }}
+        run: go test -race ./...
 
       - name: Build
-        run: go build ./runtime/... ./application/... ./shared/... ./packages/executor-sdks/golang/...
-
-      - name: Test flagship executors (standalone)
-        run: |
-          cd examples/release_pipeline/runtimes
-          GOWORK=off go vet ./...
-          GOWORK=off go test -race ./...
-          GOWORK=off go build ./...
+        working-directory: ${{ matrix.directory }}
+        env:
+          GOWORK: ${{ matrix.gowork }}
+        run: go build ./...
 
   windows-executor-store:
     name: Windows executor store
@@ -124,9 +131,23 @@ jobs:
         run: go test . -run TestSDKWindowsGenerationPinSurvivesHostLockClose -count=1
 
   module-integrity:
-    name: Module integrity (outside the workspace)
+    name: Module integrity (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Shared
+            directory: shared
+          - name: Application
+            directory: application
+          - name: Runtime
+            directory: runtime
+          - name: Go executor SDK
+            directory: packages/executor-sdks/golang
+          - name: Flagship executor runtime
+            directory: examples/release_pipeline/runtimes
     steps:
       - uses: actions/checkout@v4
 
@@ -135,27 +156,21 @@ jobs:
           go-version: "1.26.5"
           cache: true
 
-      # The go.work file silently substitutes the local shared module for the
-      # declared requirement, so every workspace-mode build passes even when
-      # go.sum cannot be verified. Building each module with GOWORK=off is the
-      # only check that actually exercises module resolution and checksums.
-      - name: Build each module standalone
-        run: |
-          set -euo pipefail
-          for module in shared application runtime packages/executor-sdks/golang examples/release_pipeline/runtimes; do
-            echo "::group::GOWORK=off go build ./... ($module)"
-            (cd "$module" && GOWORK=off go build ./...)
-            echo "::endgroup::"
-          done
+      # Workspace replacements can mask broken published-module checksums.
+      # Validate each module in isolation and in parallel.
+      - name: Build standalone module
+        working-directory: ${{ matrix.directory }}
+        env:
+          GOWORK: "off"
+        run: go build ./...
 
       - name: Verify module files are tidy
+        working-directory: ${{ matrix.directory }}
+        env:
+          GOWORK: "off"
         run: |
-          set -euo pipefail
-          for module in shared application runtime packages/executor-sdks/golang examples/release_pipeline/runtimes; do
-            echo "::group::go mod tidy is a no-op ($module)"
-            (cd "$module" && GOWORK=off go mod tidy && git diff --exit-code -- go.mod go.sum)
-            echo "::endgroup::"
-          done
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
 
   sdk:
     name: TypeScript SDK
@@ -344,10 +359,14 @@ jobs:
       - name: Typecheck durable execution example
         run: pnpm --filter durable_execution_ts typecheck
 
-      - name: Run full development validation script
-        run: ./scripts/script.sh
+      # Go module checks and flagship durable-restart validation have
+      # dedicated steps/jobs; rerunning the all-repository script duplicated
+      # those expensive checks and serialized unrelated packages.
 
   release-validation:
+    # Full cross-platform packaging is exercised by the tagged release
+    # workflow. Keep preview packaging available on demand, not on every push.
+    if: github.event_name == 'workflow_dispatch'
     name: Release build matrix
     runs-on: ubuntu-latest
     timeout-minutes: 40

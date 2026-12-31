@@ -73,28 +73,44 @@ func candidateMetadataSize(candidates []Candidate, limit int64) int64 {
 		total += 32
 	}
 	for _, candidate := range candidates {
-		m := candidate.Module
-		for _, value := range []string{m.Requested, m.Version, m.Source.Type, m.Source.Identity, m.Source.Repository, m.Source.Release, m.Source.Asset, m.Registry, m.Archive.SHA256, m.Manifest.SHA256} {
-			add(value)
+		module := candidate.Module
+		add(module.Requested)
+		add(module.Version)
+		add(module.Source.Type)
+		add(module.Source.Identity)
+		add(module.Source.Repository)
+		add(module.Source.Release)
+		add(module.Source.Asset)
+		add(module.Registry)
+		add(module.Archive.SHA256)
+		add(module.Manifest.SHA256)
+		if total > limit {
+			return total
 		}
-		for id, constraint := range m.Dependencies {
+		for id, constraint := range module.Dependencies {
 			entry()
 			add(id)
 			add(constraint)
+			if total > limit {
+				return total
+			}
 		}
-		for id, executor := range m.Executors {
+		for id, executor := range module.Executors {
 			entry()
 			add(id)
 			add(executor.Protocol)
 			add(executor.Runtime)
+			if total > limit {
+				return total
+			}
 			for target, digest := range executor.Artifacts {
 				entry()
 				add(target)
 				add(digest)
+				if total > limit {
+					return total
+				}
 			}
-		}
-		if total > limit {
-			return total
 		}
 	}
 	return total

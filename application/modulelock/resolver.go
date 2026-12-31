@@ -19,21 +19,21 @@ var (
 const (
 	maxResolverModules               = maxLockModules
 	maxResolverCandidates            = 1024
-	maxResolverTotalCandidates       = 16384
+	maxResolverTotalCandidates        = 16384
 	maxResolverCandidateMetadataBytes int64 = 64 << 20
 	maxResolverDependencies          = 1024
 	maxResolverSearchStates          = 100000
-	maxResolverRequirements          = maxLockDependencyEdges
-	maxResolverArchiveBytes    int64 = 1 << 30
+	maxResolverRequirements           = maxLockDependencyEdges
+	maxResolverArchiveBytes     int64 = 1 << 30
 )
 
 type resolverCandidateBudgetKey struct{}
 
 type resolverCandidateBudget struct {
-	remaining int
-	limit int
+	remaining         int
+	limit             int
 	metadataRemaining int64
-	metadataLimit int64
+	metadataLimit     int64
 }
 
 func newResolverCandidateBudget(candidateLimit int, metadataLimit int64) *resolverCandidateBudget {
@@ -247,7 +247,7 @@ func (r *Resolver) search(
 		}
 		candidateBudget, ok := ctx.Value(resolverCandidateBudgetKey{}).(*resolverCandidateBudget)
 		if !ok || candidateBudget == nil || !candidateBudget.consume(len(candidates)) {
-			return nil, fmt.Errorf("%w: aggregate candidate count exceeds %d", ErrResolutionLimit, maxResolverTotalCandidates)
+			return nil, fmt.Errorf("%w: aggregate candidate count exceeds %d", ErrResolutionLimit, candidateBudget.limit)
 		}
 		metadataBytes := candidateMetadataSize(candidates, candidateBudget.metadataLimit)
 		if !candidateBudget.consumeMetadata(metadataBytes) {

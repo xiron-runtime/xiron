@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -179,6 +180,18 @@ func TestRegistrySetFreezesSourceNameAndValidatesModuleID(t *testing.T) {
 	}
 	if source.calls != 1 {
 		t.Fatalf("source calls = %d, want only valid query", source.calls)
+	}
+}
+
+func TestRegistrySetBoundsAggregateCandidateMetadata(t *testing.T) {
+	oversized := candidate("1.0.0", "1.0.0", "mirror", map[string]string{})
+	oversized.Module.Requested = strings.Repeat("x", int(maxRegistryCandidateMetadataBytes)+1)
+	set, err := NewRegistrySet(&testCandidateSource{name: "oversized", items: []Candidate{oversized}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.Candidates(context.Background(), "@acme/app"); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
 	}
 }
 

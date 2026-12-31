@@ -12,7 +12,10 @@ import (
 // the requested Module. It is the only source error that RegistrySet ignores.
 var ErrRegistryNotFound = errors.New("Module not found in registry")
 
-const maxRegistrySources = 64
+const (
+	maxRegistrySources = 64
+	maxRegistryCandidateMetadataBytes int64 = 16 << 20
+)
 
 // CandidateSource is one configured Module registry. Name must be stable and
 // unique within a RegistrySet; candidates must contain immutable release data.
@@ -113,6 +116,7 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 		return nil, err
 	}
 	var candidates []Candidate
+	var metadataBytes int64
 	for priority, entry := range sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -127,6 +131,12 @@ func (r *RegistrySet) Candidates(ctx context.Context, id string) ([]Candidate, e
 		if len(found) > maxResolverCandidates-len(candidates) {
 			return nil, fmt.Errorf("%w: registry aggregation exceeds %d candidates for %s", ErrResolutionLimit, maxResolverCandidates, id)
 		}
+		remainingMetadata := maxRegistryCandidateMetadataBytes - metadataBytes
+		foundMetadata := candidateMetadataSize(found, remainingMetadata)
+		if foundMetadata > remainingMetadata {
+			return nil, fmt.Errorf("%w: registry candidate metadata exceeds %d bytes for %s", ErrResolutionLimit, maxRegistryCandidateMetadataBytes, id)
+		}
+		metadataBytes += foundMetadata
 		for _, candidate := range found {
 			candidate.Priority = priority
 			candidate.Module.Registry = entry.name

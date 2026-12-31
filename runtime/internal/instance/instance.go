@@ -184,6 +184,7 @@ type Instance struct {
 	status      Status
 	stopDone    chan struct{}
 	stopErr     error
+	failureErr  error
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -621,15 +622,39 @@ func (i *Instance) fail(err error) {
 	failed := i.status == StatusRunning
 	if failed {
 		i.status = StatusFailed
+		if err != nil {
+			i.failureErr = err
+		}
 	}
 	i.mu.Unlock()
 	i.admissionMu.Unlock()
 
-	// Stop sibling runtime components promptly. Stop remains responsible for
-	// joining goroutines, sweeping abandoned executions, and releasing resources.
+	// Cancel sibling components and initiate the same drain/resource-release
+	// path used by an explicit Stop. Run Stop asynchronously because fail is
+	// called from one of the goroutines that Stop must join.
 	if failed {
+		slog.Error("instance runtime component failed",
+			slog.String("instance", i.ID),
+			slog.String("error", fmt.Sprint(err)),
+		)
 		i.cancel()
+		go func() {
+			if stopErr := i.Stop(); stopErr != nil {
+				slog.Error("stop failed instance",
+					slog.String("instance", i.ID),
+					slog.String("error", stopErr.Error()),
+				)
+			}
+		}()
 	}
+}
+
+// Failure returns the first runtime component error that failed this instance.
+// It remains available after the instance has completed its shutdown drain.
+func (i *Instance) Failure() error {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.failureErr
 }
 
 func (i *Instance) Stop() error {
@@ -658,6 +683,7 @@ func (i *Instance) Stop() error {
 		i.mu.RUnlock()
 		return err
 	}
+	failed := i.status == StatusFailed
 	i.status = StatusStopping
 	i.stopDone = make(chan struct{})
 	i.mu.Unlock()
@@ -698,7 +724,11 @@ func (i *Instance) Stop() error {
 
 	i.mu.Lock()
 	i.stopErr = sweepErr
-	i.status = StatusStopped
+	if failed {
+		i.status = StatusFailed
+	} else {
+		i.status = StatusStopped
+	}
 	close(i.stopDone)
 	i.mu.Unlock()
 	return sweepErr

@@ -157,16 +157,45 @@ func TestRuntimeFailureClosesAdmissionAndCancelsInstance(t *testing.T) {
 	store := newTestStore(t)
 	i := startBlockingInstance(t, store)
 
-	i.fail(errors.New("scheduler failed"))
+	failure := errors.New("scheduler failed")
+	i.fail(failure)
 
 	if got := i.Status(); got != StatusFailed {
 		t.Fatalf("instance status = %s, want %s", got, StatusFailed)
+	}
+	if !errors.Is(i.Failure(), failure) {
+		t.Fatalf("instance failure = %v, want %v", i.Failure(), failure)
 	}
 	if err := i.ctx.Err(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("instance context error = %v, want context.Canceled", err)
 	}
 	if _, err := i.Execute(context.Background(), shortParams()); err == nil {
 		t.Fatal("Execute() succeeded after runtime failure")
+	}
+
+	// Failure must drive the full Stop drain without waiting for an external
+	// manager call, while preserving the failed terminal status for inspection.
+	deadline := time.After(5 * time.Second)
+	for {
+		i.mu.RLock()
+		done := i.stopDone
+		i.mu.RUnlock()
+		if done != nil {
+			select {
+			case <-done:
+				if got := i.Status(); got != StatusFailed {
+					t.Fatalf("final instance status = %s, want %s", got, StatusFailed)
+				}
+				return
+			case <-deadline:
+				t.Fatal("failed instance did not complete shutdown drain")
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("failed instance did not start shutdown drain")
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

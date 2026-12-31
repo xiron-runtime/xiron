@@ -230,8 +230,7 @@ func (s *Scheduler) RecoverExecution(ctx context.Context, execution *executionmo
 		if len(dispatch) == 0 && execution.InFlight() == 0 &&
 			execution.UnfinishedCapabilityCount() > 0 &&
 			len(execution.WaitingCapabilities()) < execution.UnfinishedCapabilityCount() {
-			s.failExecutionTransition(ctx, execution, fmt.Errorf("execution %s has unfinished capabilities but no recoverable work", execution.ID), &events)
-			return nil
+			return s.failExecutionTransition(ctx, execution, fmt.Errorf("execution %s has unfinished capabilities but no recoverable work", execution.ID), &events)
 		}
 		intents := make([]*executionmodel.DispatchIntent, 0, len(dispatch))
 		if s.committer != nil {

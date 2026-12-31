@@ -56,6 +56,28 @@ func durableWaitExecution(t *testing.T, store storage.Store, instanceID shared.I
 	return exec
 }
 
+func TestInstanceDeliverSignalRejectsStoppedInstance(t *testing.T) {
+	store := newTestStore(t)
+	inst := newSignalInstance(t, store, "inst_signal_stopped", DurabilityDurable)
+	exec := durableWaitExecution(t, store, "inst_signal_stopped", "approved", "")
+	if err := inst.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	_, err := inst.DeliverSignal(context.Background(), SignalDeliveryRequest{
+		ExecutionID: exec.ID,
+		DeliveryID:  "del_after_stop",
+		SignalName:  "approved",
+		Payload:     map[string]any{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "is not running") {
+		t.Fatalf("DeliverSignal after Stop error = %v, want stopped-instance rejection", err)
+	}
+	if _, err := store.GetSignalDelivery(context.Background(), exec.ID, "del_after_stop"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stopped instance persisted signal delivery: %v", err)
+	}
+}
+
 func TestInstanceDeliverSignalDurableWiresWaitStore(t *testing.T) {
 	store := newTestStore(t)
 	inst := newSignalInstance(t, store, "inst_signal", DurabilityDurable)

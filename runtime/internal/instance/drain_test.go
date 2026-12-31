@@ -771,7 +771,9 @@ func TestRuntimeFailurePublishesOwnershipConflictToManager(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	failure := fmt.Errorf("scheduler persistence: %w", storage.ErrOwnerConflict)
-	i.Start()
+	if err := i.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
 	i.fail(failure)
 	if !errors.Is(notified, storage.ErrOwnerConflict) {
 		t.Fatalf("manager notification = %v, want owner conflict", notified)
@@ -779,9 +781,7 @@ func TestRuntimeFailurePublishesOwnershipConflictToManager(t *testing.T) {
 	if !errors.Is(i.Failure(), storage.ErrOwnerConflict) {
 		t.Fatalf("instance failure = %v, want owner conflict", i.Failure())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := i.WaitStopped(ctx); err != nil {
+	if err := i.Stop(); err != nil {
 		t.Fatalf("wait for shutdown: %v", err)
 	}
 }

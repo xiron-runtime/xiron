@@ -189,6 +189,55 @@ func TestSchedulerFailsExecutionWhenCompletionCannotBeCommitted(t *testing.T) {
 	}
 }
 
+// TestSchedulerStopsOnCompletionOwnerConflict verifies that a fenced
+// completion commit is propagated instead of being reclassified and announced
+// as an ordinary execution failure.
+func TestSchedulerStopsOnCompletionOwnerConflict(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	bus := event.NewBus()
+	store := executionmodel.NewMemoryStore()
+	scopes := executionmodel.NewScopeRegistry(ctx)
+	committer := &fakeCommitter{failWhen: func(execution *executionmodel.Execution) error {
+		if execution.Status() == executionmodel.StatusCompleted {
+			return storage.ErrOwnerConflict
+		}
+		return nil
+	}}
+	sched, err := New(bus, store, scopes, WithTransitionCommitter(committer))
+	if err != nil {
+		t.Fatalf("New scheduler: %v", err)
+	}
+	failed, err := bus.Subscribe(event.ExecutionFailed, 2)
+	if err != nil {
+		t.Fatalf("Subscribe ExecutionFailed: %v", err)
+	}
+	defer func() { _ = failed.Close() }()
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- sched.Run(ctx) }()
+	exec := startExecution(t, ctx, bus, store, singleCapabilityBlueprint("cap"))
+	if err := bus.Publish(ctx, event.New(event.CapabilityCompleted, exec.ID, exec.CorrelationID, "cap",
+		event.CapabilityCompletedPayload{Result: map[string]any{"ok": true}})); err != nil {
+		t.Fatalf("publish CapabilityCompleted: %v", err)
+	}
+
+	select {
+	case err := <-runErr:
+		if !errors.Is(err, storage.ErrOwnerConflict) {
+			t.Fatalf("Scheduler.Run() = %v, want owner conflict", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler did not stop after the completion transition lost ownership")
+	}
+	select {
+	case received := <-failed.Events():
+		t.Fatalf("published %s after its durable completion commit was fenced", received.Type)
+	default:
+	}
+}
+
 // TestSchedulerStopsOnFailureTransitionOwnerConflict verifies that a failed
 // durable failure commit is not announced as though it had been persisted and
 // that the scheduler exits so the owning instance can invalidate its runtime.

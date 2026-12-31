@@ -705,6 +705,9 @@ func (s *Scheduler) completeIfDrained(ctx context.Context, execution *executionm
 	// the completion exists only in memory, so it is reclassified as failed: a
 	// success that was never recorded must not be reported as one.
 	if err := s.commit(ctx, execution, nil); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			return err
+		}
 		if execution.MarkCommitFailed(err) {
 			events.add(event.New(event.ExecutionFailed, execution.ID, execution.CorrelationID, "", event.ExecutionFailedPayload{
 				Message: fmt.Sprintf("record execution completion: %v", err),

@@ -17,14 +17,14 @@ var (
 )
 
 const (
-	maxResolverModules               = maxLockModules
-	maxResolverCandidates            = 1024
-	maxResolverTotalCandidates        = 16384
+	maxResolverModules                      = maxLockModules
+	maxResolverCandidates                   = 1024
+	maxResolverTotalCandidates              = 16384
 	maxResolverCandidateMetadataBytes int64 = 64 << 20
-	maxResolverDependencies          = 1024
-	maxResolverSearchStates          = 100000
-	maxResolverRequirements           = maxLockDependencyEdges
-	maxResolverArchiveBytes     int64 = 1 << 30
+	maxResolverDependencies                 = 1024
+	maxResolverSearchStates                 = 100000
+	maxResolverRequirements                 = maxLockDependencyEdges
+	maxResolverArchiveBytes           int64 = 1 << 30
 )
 
 type resolverCandidateBudgetKey struct{}
@@ -41,27 +41,61 @@ func newResolverCandidateBudget(candidateLimit int, metadataLimit int64) *resolv
 }
 
 func (b *resolverCandidateBudget) consume(count int) bool {
-	if b == nil || count < 0 || count > b.remaining { return false }
+	if b == nil || count < 0 || count > b.remaining {
+		return false
+	}
 	b.remaining -= count
 	return true
 }
 
 func (b *resolverCandidateBudget) consumeMetadata(bytes int64) bool {
-	if b == nil || bytes < 0 || bytes > b.metadataRemaining { return false }
+	if b == nil || bytes < 0 || bytes > b.metadataRemaining {
+		return false
+	}
 	b.metadataRemaining -= bytes
 	return true
 }
 
 func candidateMetadataSize(candidates []Candidate, limit int64) int64 {
 	var total int64
-	add := func(value string) { if total > limit-int64(len(value)) { total = limit+1; return }; total += int64(len(value)) }
-	entry := func() { if total > limit-32 { total = limit+1; return }; total += 32 }
+	add := func(value string) {
+		if total > limit-int64(len(value)) {
+			total = limit + 1
+			return
+		}
+		total += int64(len(value))
+	}
+	entry := func() {
+		if total > limit-32 {
+			total = limit + 1
+			return
+		}
+		total += 32
+	}
 	for _, candidate := range candidates {
 		m := candidate.Module
-		for _, value := range []string{m.Requested,m.Version,m.Source.Type,m.Source.Identity,m.Source.Repository,m.Source.Release,m.Source.Asset,m.Registry,m.Archive.SHA256,m.Manifest.SHA256} { add(value) }
-		for id, constraint := range m.Dependencies { entry(); add(id); add(constraint) }
-		for id, executor := range m.Executors { entry(); add(id); add(executor.Protocol); add(executor.Runtime); for target,digest := range executor.Artifacts { entry(); add(target); add(digest) } }
-		if total > limit { return total }
+		for _, value := range []string{m.Requested, m.Version, m.Source.Type, m.Source.Identity, m.Source.Repository, m.Source.Release, m.Source.Asset, m.Registry, m.Archive.SHA256, m.Manifest.SHA256} {
+			add(value)
+		}
+		for id, constraint := range m.Dependencies {
+			entry()
+			add(id)
+			add(constraint)
+		}
+		for id, executor := range m.Executors {
+			entry()
+			add(id)
+			add(executor.Protocol)
+			add(executor.Runtime)
+			for target, digest := range executor.Artifacts {
+				entry()
+				add(target)
+				add(digest)
+			}
+		}
+		if total > limit {
+			return total
+		}
 	}
 	return total
 }

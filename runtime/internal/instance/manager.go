@@ -547,7 +547,14 @@ func (m *Manager) saveMetadata(ctx context.Context, rec metadata) error {
 	if err != nil {
 		return err
 	}
-	return m.metadata.SaveFenced(ctx, rec, ownerID, revision)
+	err = m.metadata.SaveFenced(ctx, rec, ownerID, revision)
+	if errors.Is(err, storage.ErrOwnerConflict) {
+		// The transaction-level fence is authoritative even when the cached
+		// lease still appears valid. Publish the loss locally so every live
+		// instance is stopped instead of waiting for the next heartbeat.
+		m.setOwnerLease(nil)
+	}
+	return err
 }
 
 // persistFailedInstance records runtime-owned failure after Instance.Stop has
@@ -665,6 +672,14 @@ func (m *Manager) recoverInstance(
 	}
 
 	m.mu.Lock()
+	lease = m.ownerLeaseSnapshot()
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
+		m.mu.Unlock()
+		err := storage.ErrOwnerConflict
+		inst.fail(err)
+		_ = inst.Stop()
+		return fmt.Errorf("publish recovered instance %s: %w", rec.ID, err)
+	}
 	if previous, ok := m.instancesByID[rec.ID]; ok {
 		delete(m.instancesByKey, previous.Key)
 	}
@@ -673,6 +688,10 @@ func (m *Manager) recoverInstance(
 	m.mu.Unlock()
 
 	if err := m.saveMetadata(ctx, recordFor(inst, inst.Status())); err != nil {
+		// Do not leak a live scheduler when recovery cannot durably publish its
+		// running state. In particular, a fencing conflict must fail closed.
+		inst.fail(err)
+		_ = inst.Stop()
 		return fmt.Errorf("persist recovered instance metadata for %s: %w", inst.ID, err)
 	}
 	return nil

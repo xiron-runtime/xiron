@@ -613,10 +613,22 @@ func (i *Instance) pollTimers(ctx context.Context) {
 }
 
 func (i *Instance) fail(err error) {
+	// A runtime component failure invalidates the whole instance. Serialize the
+	// transition with execution admission so no durable mutation can begin after
+	// the failed state is published.
+	i.admissionMu.Lock()
 	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.status == StatusRunning {
+	failed := i.status == StatusRunning
+	if failed {
 		i.status = StatusFailed
+	}
+	i.mu.Unlock()
+	i.admissionMu.Unlock()
+
+	// Stop sibling runtime components promptly. Stop remains responsible for
+	// joining goroutines, sweeping abandoned executions, and releasing resources.
+	if failed {
+		i.cancel()
 	}
 }
 

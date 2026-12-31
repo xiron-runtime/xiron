@@ -151,6 +151,25 @@ func startBlockingExecution(t *testing.T, i *Instance) *execution.Execution {
 // An execution must not outlive its instance as "running". Once the instance
 // context is cancelled the scheduler has already exited, so the drain in Stop is
 // the only thing that can give a still-running execution a terminal state.
+// A component failure must close execution admission and cancel sibling
+// runtime loops. Stop remains the owner of the final drain and resource cleanup.
+func TestRuntimeFailureClosesAdmissionAndCancelsInstance(t *testing.T) {
+	store := newTestStore(t)
+	i := startBlockingInstance(t, store)
+
+	i.fail(errors.New("scheduler failed"))
+
+	if got := i.Status(); got != StatusFailed {
+		t.Fatalf("instance status = %s, want %s", got, StatusFailed)
+	}
+	if err := i.ctx.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("instance context error = %v, want context.Canceled", err)
+	}
+	if _, err := i.Execute(context.Background(), shortParams()); err == nil {
+		t.Fatal("Execute() succeeded after runtime failure")
+	}
+}
+
 func TestStopDrivesInFlightExecutionsToTerminal(t *testing.T) {
 	store := newTestStore(t)
 	i := startBlockingInstance(t, store)

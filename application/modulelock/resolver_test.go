@@ -301,3 +301,14 @@ func TestResolverBoundsAggregateRootRequirementMetadata(t *testing.T) {
 		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for root metadata budget", err)
 	}
 }
+func TestResolverRejectsMissingCandidateBudgetWithoutPanicking(t *testing.T) {
+	resolver := &Resolver{Provider: candidateCatalog{
+		"@acme/app": {candidate("1.0.0", "1.0.0", "mirror", map[string]string{})},
+	}}
+	_, err := resolver.search(context.Background(), map[string][]Requirement{
+		"@acme/app": {{Version: "1.0.0"}},
+	}, map[string]Candidate{}, map[string][]Candidate{}, new(int))
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("search error = %v, want ErrResolutionLimit when candidate budget is missing", err)
+	}
+}

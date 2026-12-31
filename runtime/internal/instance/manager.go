@@ -537,7 +537,11 @@ func (m *Manager) persistFailedInstance(inst *Instance) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if current, ok := m.instancesByID[inst.ID]; ok && current != inst {
+	current, ok := m.instancesByID[inst.ID]
+	if !ok || current != inst {
+		// Do not resurrect metadata after Remove (or let a detached stale
+		// instance overwrite a replacement). A live manager entry is the
+		// authority for whether this callback may publish terminal state.
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

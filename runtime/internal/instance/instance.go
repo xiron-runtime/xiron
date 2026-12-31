@@ -1030,6 +1030,14 @@ func (i *Instance) persistEvents(ctx context.Context) {
 				i.fail(fmt.Errorf("event %s cannot be persisted: %w", evt.Metadata.EventID, persistErr))
 				return
 			}
+			// A fencing conflict is not a transient storage outage: this
+			// instance's ownership epoch has been superseded. Retrying with the
+			// same revision can never succeed and would stall shutdown while
+			// retaining the event subscription indefinitely.
+			if errors.Is(persistErr, storage.ErrOwnerConflict) {
+				i.fail(fmt.Errorf("event %s persistence lost execution ownership: %w", evt.Metadata.EventID, persistErr))
+				return
+			}
 			if persistErr == nil {
 				continue
 			}

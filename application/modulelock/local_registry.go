@@ -203,15 +203,15 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 }
 
 func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id string, archiveBudget int64) ([]Candidate, error) {
-	return r.candidatesWithSharedArchiveBudget(ctx, id, newLocalArchiveBudget(maxLocalRegistryArchiveBytes))
+	if archiveBudget <= 0 {
+		return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit)
+	}
+	return r.candidatesWithSharedArchiveBudget(ctx, id, newLocalArchiveBudget(archiveBudget))
 }
 
 func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, id string, budget *localArchiveBudget) ([]Candidate, error) {
 	if budget == nil {
 		return nil, fmt.Errorf("%w: local Module archive budget is unavailable", ErrResolutionLimit)
-	}
-	if archiveBudget <= 0 {
-		return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit)
 	}
 	if ctx == nil {
 		return nil, errors.New("local Module registry context is nil")
@@ -255,7 +255,6 @@ func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, i
 		return nil, fmt.Errorf("%w: local Module %s has more than %d release directories", ErrResolutionLimit, id, maxLocalReleases)
 	}
 	var candidates []Candidate
-	var archiveBytes int64
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -277,14 +276,14 @@ func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, i
 		remaining := budget.remainingBytes()
 		if remaining <= 0 {
 			_ = releaseRoot.Close()
-			return nil, fmt.Errorf("%w: local Module %s archive verification exceeded %d aggregate bytes", ErrResolutionLimit, id, archiveBudget)
+			return nil, fmt.Errorf("%w: local Module %s aggregate archive verification budget exhausted", ErrResolutionLimit, id)
 		}
 		archiveDigest, bytesRead, digestErr := digestBoundedRegularFileFromRootWithBudget(ctx, releaseRoot, localArchiveFile(name), min(maxLocalArchive, remaining))
 		budget.consume(bytesRead)
 		closeErr := releaseRoot.Close()
 		if digestErr != nil {
 			if bytesRead > remaining {
-				return nil, fmt.Errorf("%w: local Module %s aggregate archive verification budget of %d bytes exhausted", ErrResolutionLimit, id, archiveBudget)
+				return nil, fmt.Errorf("%w: local Module %s aggregate archive verification budget exhausted", ErrResolutionLimit, id)
 			}
 			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, digestErr)
 		}

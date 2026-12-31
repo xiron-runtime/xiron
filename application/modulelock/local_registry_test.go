@@ -369,3 +369,21 @@ func TestLocalRegistryBoundsAggregateArchiveVerification(t *testing.T) {
 		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
 	}
 }
+
+func TestResolverBoundsAggregateLocalArchiveVerificationAcrossModules(t *testing.T) {
+	root := t.TempDir()
+	writeLocalModule(t, root, "@acme/a", "1.0.0")
+	writeLocalModule(t, root, "@acme/b", "1.0.0")
+	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstArchiveBytes := int64(len("immutable module archive 1.0.0"))
+	_, err = (&Resolver{Provider: registry}).resolveWithArchiveBudget(context.Background(), map[string]Requirement{
+		"@acme/a": {Version: "1.0.0"},
+		"@acme/b": {Version: "1.0.0"},
+	}, nil, firstArchiveBytes)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for aggregate local archive budget", err)
+	}
+}

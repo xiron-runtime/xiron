@@ -519,7 +519,6 @@ func TestShutdownSweepRetriesTransientExecutionWrite(t *testing.T) {
 	}
 }
 
-
 // Concurrent Stop callers must share one shutdown operation. In particular,
 // a second caller must not close the registry or bus while the first caller is
 // still draining runtime goroutines.

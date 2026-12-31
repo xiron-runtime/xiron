@@ -499,7 +499,7 @@ func (i *Instance) Start() error {
 		i.mu.Unlock()
 		return nil
 	}
-	if i.status != StatusStarting && i.status != StatusStopped {
+	if i.status != StatusStarting {
 		status := i.status
 		i.mu.Unlock()
 		return fmt.Errorf("instance %s cannot start from %s", i.ID, status)

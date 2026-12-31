@@ -287,6 +287,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 				return nil
 			}
 			if err := s.onExecutionStarted(ctx, received); err != nil {
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					return err
+				}
 				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
 					return failErr
 				}
@@ -296,6 +299,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 				return nil
 			}
 			if err := s.onCapabilityCompleted(ctx, received); err != nil {
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					return err
+				}
 				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
 					return failErr
 				}
@@ -316,6 +322,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 				return nil
 			}
 			if err := s.onCapabilityDetached(ctx, received); err != nil {
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					return err
+				}
 				if failErr := s.failExecutionGuarded(ctx, received.Metadata.ExecutionID, err); errors.Is(failErr, storage.ErrOwnerConflict) {
 					return failErr
 				}

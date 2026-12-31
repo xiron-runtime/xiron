@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
+	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/execution/scheduler"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -55,6 +57,34 @@ func durableWaitExecution(t *testing.T, store storage.Store, instanceID shared.I
 		t.Fatalf("persist waiting execution: %v", err)
 	}
 	return exec
+}
+
+type ownerConflictExecutionRepository struct {
+	contracts.ExecutionRepository
+}
+
+func (r ownerConflictExecutionRepository) Get(context.Context, shared.ID) (*execution.Execution, error) {
+	return nil, storage.ErrOwnerConflict
+}
+
+func TestInstanceDeliverSignalFailsRuntimeOnOwnershipConflict(t *testing.T) {
+	store := newTestStore(t)
+	inst := newSignalInstance(t, store, "inst_signal_owner_conflict", DurabilityDurable)
+	inst.store = ownerConflictExecutionRepository{ExecutionRepository: inst.store}
+
+	_, err := inst.DeliverSignal(context.Background(), SignalDeliveryRequest{
+		ExecutionID: "request_owner_conflict",
+		DeliveryID:  "del_owner_conflict",
+		SignalName:  "approved",
+		Payload:     map[string]any{},
+	})
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("DeliverSignal error = %v, want owner conflict", err)
+	}
+	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "signal delivery ownership conflict did not fail instance")
+	if err := inst.Stop(); err != nil {
+		t.Fatalf("wait for instance drain: %v", err)
+	}
 }
 
 func TestInstanceDeliverSignalRejectsStoppedInstance(t *testing.T) {

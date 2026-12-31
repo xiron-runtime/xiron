@@ -137,7 +137,7 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 					SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
 				})
 				if !ok {
-					return fmt.Errorf("execution repository does not support fenced transitions")
+					return ErrExecutionPersistenceUnsupported
 				}
 				return fenced.SaveTransition(ctx, exec, nil, ownerID, revision)
 			}

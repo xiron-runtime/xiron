@@ -178,8 +178,9 @@ type Instance struct {
 	Key       protocol.InstanceKey
 	Blueprint *types.ExecutionBlueprint
 
-	mu       sync.RWMutex
-	wg       sync.WaitGroup
+	mu          sync.RWMutex
+	admissionMu sync.RWMutex
+	wg          sync.WaitGroup
 	status   Status
 	stopDone chan struct{}
 	stopErr  error
@@ -623,15 +624,22 @@ func (i *Instance) Stop() error {
 	if i.readOnly {
 		return storage.ErrOwnerConflict
 	}
+	// Exclude new execution mutations before publishing the stopping state.
+	// Admission methods hold a read lock through their durable write and event
+	// publication, so shutdown cannot sweep an execution whose admission is
+	// still in progress.
+	i.admissionMu.Lock()
 	i.mu.Lock()
 	if i.status == StatusStopped {
 		err := i.stopErr
 		i.mu.Unlock()
+		i.admissionMu.Unlock()
 		return err
 	}
 	if i.status == StatusStopping {
 		done := i.stopDone
 		i.mu.Unlock()
+		i.admissionMu.Unlock()
 		<-done
 		i.mu.RLock()
 		err := i.stopErr
@@ -641,6 +649,7 @@ func (i *Instance) Stop() error {
 	i.status = StatusStopping
 	i.stopDone = make(chan struct{})
 	i.mu.Unlock()
+	i.admissionMu.Unlock()
 
 	i.cancel()
 	// Await the runtime goroutines before sweeping. Cancelling the instance
@@ -705,6 +714,8 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 	if i.readOnly {
 		return nil, storage.ErrOwnerConflict
 	}
+	i.admissionMu.RLock()
+	defer i.admissionMu.RUnlock()
 	if i.Status() != StatusRunning {
 		return nil, fmt.Errorf("instance %s is not running", i.ID)
 	}
@@ -774,6 +785,11 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Execution, blueprint *types.ExecutionBlueprint, pendingInput map[string]any) error {
 	if i.readOnly {
 		return storage.ErrOwnerConflict
+	}
+	i.admissionMu.RLock()
+	defer i.admissionMu.RUnlock()
+	if i.Status() != StatusRunning {
+		return fmt.Errorf("instance %s is not running", i.ID)
 	}
 	if exec == nil {
 		return fmt.Errorf("execution is required")
@@ -846,6 +862,11 @@ var ErrExecutionNotCancellable = errors.New("execution already reached a termina
 func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, reason error) error {
 	if i.readOnly {
 		return storage.ErrOwnerConflict
+	}
+	i.admissionMu.RLock()
+	defer i.admissionMu.RUnlock()
+	if i.Status() != StatusRunning {
+		return fmt.Errorf("instance %s is not running", i.ID)
 	}
 	exec, err := i.store.Get(ctx, executionID)
 	if errors.Is(err, storage.ErrNotFound) {

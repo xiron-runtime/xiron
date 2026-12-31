@@ -570,6 +570,40 @@ func TestConcurrentStopWaitsForSingleShutdown(t *testing.T) {
 
 // A stopped instance owns a cancelled context and closed event bus. It cannot
 // be restarted safely; callers must construct a fresh instance instead.
+func TestStopWaitsForExecutionAdmissionToFinish(t *testing.T) {
+	store := newTestStore(t)
+	i := startBlockingInstance(t, store)
+
+	// Model an admission holding the read side while its durable write and
+	// start-event publication complete. Stop must not publish StatusStopping
+	// or sweep until that critical section has finished.
+	i.admissionMu.RLock()
+	stopped := make(chan error, 1)
+	go func() { stopped <- i.Stop() }()
+
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned while execution admission was active: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	if got := i.Status(); got != StatusRunning {
+		t.Fatalf("status during active admission = %s, want %s", got, StatusRunning)
+	}
+	i.admissionMu.RUnlock()
+
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("stop instance: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop did not finish after admission released")
+	}
+	if got := i.Status(); got != StatusStopped {
+		t.Fatalf("final status = %s, want %s", got, StatusStopped)
+	}
+}
+
 func TestStartRejectsStoppedInstance(t *testing.T) {
 	store := newTestStore(t)
 	i := startBlockingInstance(t, store)

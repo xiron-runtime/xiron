@@ -176,6 +176,7 @@ func (r *Resolver) resolveWithResourceBudgets(ctx context.Context, roots map[str
 		return Lock{}, fmt.Errorf("%w: archive verification budget must be positive", ErrResolutionLimit)
 	}
 	ctx = context.WithValue(ctx, localArchiveBudgetKey{}, newLocalArchiveBudget(archiveLimit))
+	ctx = context.WithValue(ctx, localManifestBudgetKey{}, newLocalManifestBudget(maxLocalRegistryManifestBytes))
 	ctx = context.WithValue(ctx, resolverCandidateBudgetKey{}, newResolverCandidateBudget(candidateLimit, metadataLimit))
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))

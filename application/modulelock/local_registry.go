@@ -23,6 +23,7 @@ const (
 	maxLocalArchive                    = 2 << 30
 	maxLocalReleases                   = maxResolverCandidates
 	maxLocalRegistryArchiveBytes int64 = 1 << 30
+	maxLocalRegistryManifestBytes int64 = 64 << 20
 )
 
 func localArchiveFile(moduleName string) string {
@@ -166,6 +167,25 @@ func requireCandidateDirectory(path, description, id string) error {
 }
 
 type localArchiveBudgetKey struct{}
+type localManifestBudgetKey struct{}
+
+type localManifestBudget struct {
+	mu sync.Mutex
+	remaining int64
+}
+
+func newLocalManifestBudget(limit int64) *localManifestBudget {
+	return &localManifestBudget{remaining: limit}
+}
+
+func (b *localManifestBudget) consume(bytes int64) bool {
+	if b == nil || bytes < 0 { return false }
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if bytes > b.remaining { return false }
+	b.remaining -= bytes
+	return true
+}
 
 type localArchiveBudget struct {
 	mu        sync.Mutex
@@ -199,19 +219,27 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 	if !ok || budget == nil {
 		budget = newLocalArchiveBudget(maxLocalRegistryArchiveBytes)
 	}
-	return r.candidatesWithSharedArchiveBudget(ctx, id, budget)
+	manifestBudget, ok := ctx.Value(localManifestBudgetKey{}).(*localManifestBudget)
+	if !ok || manifestBudget == nil {
+		manifestBudget = newLocalManifestBudget(maxLocalRegistryManifestBytes)
+	}
+	return r.candidatesWithSharedBudgets(ctx, id, budget, manifestBudget)
 }
 
 func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id string, archiveBudget int64) ([]Candidate, error) {
 	if archiveBudget <= 0 {
 		return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit)
 	}
-	return r.candidatesWithSharedArchiveBudget(ctx, id, newLocalArchiveBudget(archiveBudget))
+	return r.candidatesWithSharedBudgets(ctx, id, newLocalArchiveBudget(archiveBudget), newLocalManifestBudget(maxLocalRegistryManifestBytes))
 }
 
 func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, id string, budget *localArchiveBudget) ([]Candidate, error) {
-	if budget == nil {
-		return nil, fmt.Errorf("%w: local Module archive budget is unavailable", ErrResolutionLimit)
+	return r.candidatesWithSharedBudgets(ctx, id, budget, newLocalManifestBudget(maxLocalRegistryManifestBytes))
+}
+
+func (r *LocalRegistry) candidatesWithSharedBudgets(ctx context.Context, id string, budget *localArchiveBudget, manifestBudget *localManifestBudget) ([]Candidate, error) {
+	if budget == nil || manifestBudget == nil {
+		return nil, fmt.Errorf("%w: local Module resource budget is unavailable", ErrResolutionLimit)
 	}
 	if ctx == nil {
 		return nil, errors.New("local Module registry context is nil")
@@ -269,6 +297,9 @@ func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, i
 			return nil, err
 		}
 		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, maxLocalManifest)
+		if err == nil && !manifestBudget.consume(int64(len(manifestBytes))) {
+			err = fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
+		}
 		if err != nil {
 			_ = releaseRoot.Close()
 			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)

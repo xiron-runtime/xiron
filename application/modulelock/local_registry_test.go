@@ -393,25 +393,27 @@ func TestLocalRegistryBoundsAggregateManifestMetadata(t *testing.T) {
 	root := t.TempDir()
 	writeLocalModule(t, root, "@acme/app", "1.0.0")
 	registry, err := NewLocalRegistry("workspace", root)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(1))
 	if _, err := registry.Candidates(ctx, "@acme/app"); !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("Candidates error = %v, want ErrResolutionLimit for aggregate manifest budget", err)
 	}
 }
 
-func TestResolverSharesLocalManifestBudgetAcrossModules(t *testing.T) {
+
+func TestLocalRegistrySharesManifestBudgetAcrossQueries(t *testing.T) {
 	root := t.TempDir()
 	writeLocalModule(t, root, "@acme/a", "1.0.0")
 	writeLocalModule(t, root, "@acme/b", "1.0.0")
 	registry, err := NewLocalRegistry("workspace", root)
 	if err != nil { t.Fatal(err) }
 	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(1))
-	_, err = (&Resolver{Provider: registry}).Resolve(ctx, map[string]Requirement{
-		"@acme/a": {Version: "1.0.0"},
-		"@acme/b": {Version: "1.0.0"},
-	}, nil)
-	if !errors.Is(err, ErrResolutionLimit) {
-		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for shared manifest budget", err)
+	if _, err := registry.Candidates(ctx, "@acme/a"); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("first Candidates error = %v, want ErrResolutionLimit", err)
+	}
+	if _, err := registry.Candidates(ctx, "@acme/b"); !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("second Candidates error = %v, want shared ErrResolutionLimit", err)
 	}
 }

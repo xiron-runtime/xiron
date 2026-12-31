@@ -305,9 +305,10 @@ func TestResolverRejectsMissingCandidateBudgetWithoutPanicking(t *testing.T) {
 	resolver := &Resolver{Provider: candidateCatalog{
 		"@acme/app": {candidate("1.0.0", "1.0.0", "mirror", map[string]string{})},
 	}}
+	searchBudget := maxResolverSearchStates
 	_, err := resolver.search(context.Background(), map[string][]Requirement{
 		"@acme/app": {{Version: "1.0.0"}},
-	}, map[string]Candidate{}, map[string][]Candidate{}, new(int))
+	}, map[string]Candidate{}, map[string][]Candidate{}, &searchBudget)
 	if !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("search error = %v, want ErrResolutionLimit when candidate budget is missing", err)
 	}

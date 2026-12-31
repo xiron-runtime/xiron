@@ -536,6 +536,10 @@ func (m *Manager) enforceOwner() error {
 func (m *Manager) ownerFence() (string, uint64, error) {
 	lease := m.ownerLeaseSnapshot()
 	if lease == nil || storage.LeaseExpired(lease) || lease.OwnerID != m.ownerID || lease.Revision == 0 {
+		// A locally invalid lease is already sufficient evidence that this
+		// manager must stop its live runtimes. Do not wait for a store mutation
+		// or the next heartbeat to publish the ownership transition.
+		m.setOwnerLease(nil)
 		return "", 0, storage.ErrOwnerConflict
 	}
 	return m.ownerID, lease.Revision, nil

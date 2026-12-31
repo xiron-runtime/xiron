@@ -360,6 +360,11 @@ func (m *Manager) failUnrecoverable(ctx context.Context, store *execution.Execut
 			continue
 		}
 		if err := store.SaveTransition(ctx, exec, nil, ownerID, revision); err != nil {
+			if errors.Is(err, storage.ErrOwnerConflict) {
+				// The transaction fence is authoritative even if the cached
+				// lease still appears valid. Stop all live runtimes immediately.
+				m.setOwnerLease(nil)
+			}
 			failures = append(failures, fmt.Errorf("persist unrecoverable execution %s: %w", exec.ID, err))
 		}
 	}
@@ -600,7 +605,10 @@ func (m *Manager) recoverInstance(
 		return fmt.Errorf("recover instance: %w", err)
 	}
 	lease := m.ownerLeaseSnapshot()
-	if lease == nil {
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
+		// Ownership can expire between enforceOwner and this snapshot. Publish
+		// that local loss before returning from recovery admission.
+		m.setOwnerLease(nil)
 		return storage.ErrOwnerConflict
 	}
 	execOpt, err := withExecutors(reg)

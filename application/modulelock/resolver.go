@@ -22,6 +22,7 @@ const (
 	maxResolverDependencies = 1024
 	maxResolverSearchStates = 100000
 	maxResolverRequirements = maxLockDependencyEdges
+	maxResolverArchiveBytes int64 = 1 << 30
 )
 
 // CandidateProvider returns immutable release metadata for one Module ID.
@@ -56,6 +57,10 @@ type Resolver struct {
 // Resolve computes a complete lock from explicit root requirements. Empty
 // constraints are rejected: Registry imports must never imply latest.
 func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, project *Project) (Lock, error) {
+	return r.resolveWithArchiveBudget(ctx, roots, project, maxResolverArchiveBytes)
+}
+
+func (r *Resolver) resolveWithArchiveBudget(ctx context.Context, roots map[string]Requirement, project *Project, archiveLimit int64) (Lock, error) {
 	if ctx == nil {
 		return Lock{}, errors.New("Module resolution context is nil")
 	}
@@ -68,6 +73,10 @@ func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, pr
 	if len(roots) > maxResolverModules {
 		return Lock{}, fmt.Errorf("%w: root Module count %d exceeds %d", ErrResolutionLimit, len(roots), maxResolverModules)
 	}
+	if archiveLimit <= 0 {
+		return Lock{}, fmt.Errorf("%w: archive verification budget must be positive", ErrResolutionLimit)
+	}
+	ctx = context.WithValue(ctx, localArchiveBudgetKey{}, newLocalArchiveBudget(archiveLimit))
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))
 	for id, requirement := range roots {

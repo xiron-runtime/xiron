@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Masterminds/semver/v3"
 )
@@ -164,11 +165,51 @@ func requireCandidateDirectory(path, description, id string) error {
 	return nil
 }
 
+type localArchiveBudgetKey struct{}
+
+type localArchiveBudget struct {
+	mu        sync.Mutex
+	remaining int64
+}
+
+func newLocalArchiveBudget(limit int64) *localArchiveBudget {
+	return &localArchiveBudget{remaining: limit}
+}
+
+func (b *localArchiveBudget) remainingBytes() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.remaining
+}
+
+func (b *localArchiveBudget) consume(bytes int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.remaining -= bytes
+	if b.remaining < 0 {
+		b.remaining = 0
+	}
+}
+
 func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate, error) {
-	return r.candidatesWithArchiveBudget(ctx, id, maxLocalRegistryArchiveBytes)
+	if ctx == nil {
+		return nil, errors.New("local Module registry context is nil")
+	}
+	budget, ok := ctx.Value(localArchiveBudgetKey{}).(*localArchiveBudget)
+	if !ok || budget == nil {
+		budget = newLocalArchiveBudget(maxLocalRegistryArchiveBytes)
+	}
+	return r.candidatesWithSharedArchiveBudget(ctx, id, budget)
 }
 
 func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id string, archiveBudget int64) ([]Candidate, error) {
+	return r.candidatesWithSharedArchiveBudget(ctx, id, newLocalArchiveBudget(maxLocalRegistryArchiveBytes))
+}
+
+func (r *LocalRegistry) candidatesWithSharedArchiveBudget(ctx context.Context, id string, budget *localArchiveBudget) ([]Candidate, error) {
+	if budget == nil {
+		return nil, fmt.Errorf("%w: local Module archive budget is unavailable", ErrResolutionLimit)
+	}
 	if archiveBudget <= 0 {
 		return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit)
 	}
@@ -233,13 +274,13 @@ func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id stri
 			_ = releaseRoot.Close()
 			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)
 		}
-		remaining := archiveBudget - archiveBytes
+		remaining := budget.remainingBytes()
 		if remaining <= 0 {
 			_ = releaseRoot.Close()
 			return nil, fmt.Errorf("%w: local Module %s archive verification exceeded %d aggregate bytes", ErrResolutionLimit, id, archiveBudget)
 		}
 		archiveDigest, bytesRead, digestErr := digestBoundedRegularFileFromRootWithBudget(ctx, releaseRoot, localArchiveFile(name), min(maxLocalArchive, remaining))
-		archiveBytes += bytesRead
+		budget.consume(bytesRead)
 		closeErr := releaseRoot.Close()
 		if digestErr != nil {
 			if bytesRead > remaining {

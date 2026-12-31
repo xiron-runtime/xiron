@@ -437,6 +437,38 @@ func TestReconcileReleaseFailureSkipsPublish(t *testing.T) {
 // TestReconcileStopsOnForeignExecutionInvariant proves that a stale claim whose
 // execution belongs to another instance is neither released nor published: the
 // store's pre-CAS filter is the only foreign-filter authority.
+func TestReconcileStopsOnOwnershipConflictDuringRelease(t *testing.T) {
+	r, claimer, _, bus, _, _ := testFixture(t, "inst_release_owner_lost")
+	claimer.releaseErr = storage.ErrOwnerConflict
+
+	err := r.Reconcile(context.Background())
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Reconcile error = %v, want storage.ErrOwnerConflict", err)
+	}
+	events, operations := bus.snapshot()
+	if len(events) != 0 || len(operations) != 0 {
+		t.Fatalf("published after ownership conflict: events=%d operations=%v", len(events), operations)
+	}
+}
+
+func TestReconcileStopsOnOwnershipConflictDuringExecutionLookup(t *testing.T) {
+	r, claimer, lookup, bus, _, _ := testFixture(t, "inst_lookup_owner_lost")
+	lookup.err = storage.ErrOwnerConflict
+
+	err := r.Reconcile(context.Background())
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Reconcile error = %v, want storage.ErrOwnerConflict", err)
+	}
+	_, releases, operations, _ := claimer.snapshot()
+	if len(releases) != 0 || len(operations) != 1 || operations[0] != "claim" {
+		t.Fatalf("ownership conflict caused claim mutation: releases=%d operations=%v", len(releases), operations)
+	}
+	events, _ := bus.snapshot()
+	if len(events) != 0 {
+		t.Fatalf("published %d events after ownership conflict", len(events))
+	}
+}
+
 func TestReconcileStopsOnForeignExecutionInvariant(t *testing.T) {
 	r, claimer, lookup, bus, _, _ := testFixture(t, "inst_own")
 	foreign := testExecution(t, "inst_foreign", map[string]any{"secret": "foreign"})

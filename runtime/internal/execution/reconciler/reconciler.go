@@ -177,9 +177,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			}
 		}
 	}
-	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) {
+	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
+		var ownershipErr error
 		// Iterate a snapshot because successful releases remove entries from the
 		// outstanding slice.
 		for _, candidate := range append([]*executionmodel.DispatchIntent(nil), outstanding...) {
@@ -214,10 +215,14 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				r.cfg.Logger.Error("release outstanding dispatch claim",
 					slog.String("execution_id", string(candidate.ExecutionID)),
 					slog.String("error", releaseErr.Error()))
+				if errors.Is(releaseErr, storage.ErrOwnerConflict) {
+					ownershipErr = errors.Join(ownershipErr, releaseErr)
+				}
 				continue
 			}
 			removeOutstanding(candidate)
 		}
+		return ownershipErr
 	}
 
 	for _, intent := range intents {
@@ -225,10 +230,12 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			releaseOutstanding(ctx, nil)
-			return err
+			return errors.Join(err, releaseOutstanding(ctx, nil))
 		}
 		exec, err := r.executions.Get(ctx, intent.ExecutionID)
+		if err != nil && errors.Is(err, storage.ErrOwnerConflict) {
+			return fmt.Errorf("verify dispatch execution ownership: %w", err)
+		}
 		if err != nil || exec == nil {
 			if err == nil {
 				err = errors.New("execution lookup returned nil execution")
@@ -237,8 +244,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("error", err.Error()))
 			if ctx.Err() != nil {
-				releaseOutstanding(ctx, nil)
-				return ctx.Err()
+				return errors.Join(ctx.Err(), releaseOutstanding(ctx, nil))
 			}
 			// A failed lookup cannot establish instance ownership. Keep the
 			// claim leased; the final cleanup pass retries only after a fresh
@@ -250,14 +256,16 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 				slog.String("instance", string(r.cfg.InstanceID)),
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("owner_instance", string(exec.InstanceID)))
-			releaseOutstanding(ctx, intent)
-			return nil
+			return releaseOutstanding(ctx, intent)
 		}
 		if err := r.claims.ReleaseDispatchIntentFenced(ctx, intent.ExecutionID, intent.CapabilityID, intent.AttemptID, owner, r.cfg.OwnerID, r.cfg.OwnerRevision); err != nil {
 			r.cfg.Logger.Error("release dispatch claim",
 				slog.String("execution_id", string(intent.ExecutionID)),
 				slog.String("capability_id", string(intent.CapabilityID)),
 				slog.String("error", err.Error()))
+			if errors.Is(err, storage.ErrOwnerConflict) {
+				return fmt.Errorf("release dispatch claim lost execution ownership: %w", err)
+			}
 			continue
 		}
 		removeOutstanding(intent)
@@ -274,8 +282,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		)
 		if err := r.bus.Publish(ctx, ready); err != nil {
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-				releaseOutstanding(ctx, nil)
-				return err
+				return errors.Join(err, releaseOutstanding(ctx, nil))
 			}
 			r.cfg.Logger.Error("publish reconciled capability readiness",
 				slog.String("execution_id", string(exec.ID)),
@@ -286,7 +293,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	if len(outstanding) > 0 {
 		// A failed in-band release gets one final bounded retry. The claim
 		// remains discoverable and is never published unless release succeeds.
-		releaseOutstanding(ctx, nil)
+		if err := releaseOutstanding(ctx, nil); err != nil {
+			return fmt.Errorf("release outstanding dispatch claims lost execution ownership: %w", err)
+		}
 	}
 	return nil
 }

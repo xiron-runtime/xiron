@@ -41,6 +41,11 @@ func (i *Instance) DeliverSignal(ctx context.Context, req SignalDeliveryRequest)
 	if i.readOnly {
 		return nil, storage.ErrOwnerConflict
 	}
+	i.admissionMu.RLock()
+	defer i.admissionMu.RUnlock()
+	if i.Status() != StatusRunning {
+		return nil, fmt.Errorf("instance %s is not running", i.ID)
+	}
 	if req.ExecutionID == "" || req.DeliveryID == "" || req.SignalName == "" {
 		return nil, fmt.Errorf("execution ID, delivery ID, and signal name are required")
 	}

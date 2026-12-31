@@ -181,9 +181,9 @@ type Instance struct {
 	mu          sync.RWMutex
 	admissionMu sync.RWMutex
 	wg          sync.WaitGroup
-	status   Status
-	stopDone chan struct{}
-	stopErr  error
+	status      Status
+	stopDone    chan struct{}
+	stopErr     error
 
 	ctx       context.Context
 	cancel    context.CancelFunc

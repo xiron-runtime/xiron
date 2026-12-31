@@ -76,6 +76,10 @@ type options struct {
 	// onFailure persists the terminal failed state after runtime cleanup.
 	onFailure func(*Instance) error
 
+	// onOwnerConflict publishes store-side fencing failures to the manager so
+	// sibling runtimes stop immediately rather than waiting for the heartbeat.
+	onOwnerConflict func(error)
+
 	// ownerID is the execution-owner lease holder this instance uses when
 	// fencing transition commits and dispatch-intent claims. When empty in
 	// durable mode the instance acquires the store lease itself; when supplied
@@ -162,6 +166,12 @@ func WithFailureHandler(handler func(*Instance) error) Option {
 	return func(o *options) { o.onFailure = handler }
 }
 
+// WithOwnerConflictHandler registers the manager callback for transaction-level
+// ownership conflicts discovered during instance shutdown.
+func WithOwnerConflictHandler(handler func(error)) Option {
+	return func(o *options) { o.onOwnerConflict = handler }
+}
+
 // WithOwner sets the execution-owner lease holder this instance uses when
 // fencing transition commits and dispatch-intent claims. When empty in
 // durable mode the instance acquires the store lease itself; when supplied
@@ -195,6 +205,7 @@ type Instance struct {
 	stopErr     error
 	failureErr  error
 	onFailure   func(*Instance) error
+	onOwnerConflict func(error)
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -501,6 +512,7 @@ func New(
 		waitLifecycle:      lifecycle,
 		dispatchReconciler: dispatchReconciler,
 		onFailure:          optsApplied.onFailure,
+		onOwnerConflict:    optsApplied.onOwnerConflict,
 	}
 
 	return i, nil
@@ -730,6 +742,21 @@ func (i *Instance) Stop() error {
 		sweepErr = sweepAbandonedExecutionsFenced(sweepCtx, i.store, shared.ID(i.ID), stoppedBeforeFinished(i.ID), i.ownerID, i.leaseRevision)
 	} else {
 		sweepErr = sweepAbandonedExecutions(sweepCtx, i.store, shared.ID(i.ID), stoppedBeforeFinished(i.ID))
+	}
+	if errors.Is(sweepErr, storage.ErrOwnerConflict) {
+		// A failed shutdown write is authoritative evidence that this runtime's
+		// fencing epoch is stale. Preserve the failure locally and notify the
+		// manager before cleanup completes so sibling instances are stopped.
+		failed = true
+		i.mu.Lock()
+		i.status = StatusFailed
+		if i.failureErr == nil {
+			i.failureErr = sweepErr
+		}
+		i.mu.Unlock()
+		if i.onOwnerConflict != nil {
+			i.onOwnerConflict(sweepErr)
+		}
 	}
 
 	// Release executor-backed resources (wasm runtimes) now that no execution

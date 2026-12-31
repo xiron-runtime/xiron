@@ -705,3 +705,55 @@ func TestStartRejectsStoppedInstance(t *testing.T) {
 		t.Fatalf("instance status = %s, want %s after rejected restart", got, StatusStopped)
 	}
 }
+
+
+type ownerConflictShutdownRepository struct {
+	contracts.ExecutionRepository
+	calls int
+}
+
+func (r *ownerConflictShutdownRepository) SaveTransition(context.Context, *execution.Execution, []*execution.DispatchIntent, string, uint64) error {
+	r.calls++
+	return storage.ErrOwnerConflict
+}
+
+// Stop must publish a fencing conflict discovered by its final durable sweep
+// to the manager. Otherwise sibling instances keep running until lease renewal.
+func TestStopPublishesSweepOwnershipConflict(t *testing.T) {
+	store := newTestStore(t)
+	assembly := blockingAssembly()
+	var notified error
+	i, err := New(context.Background(), "inst_stop_owner_conflict", protocol.InstanceKey{
+		AssemblyID: "sys_blocking", Version: "1.0.0",
+	}, &assembly, 1, store,
+		WithDurability(DurabilityDurable),
+		WithOwnerConflictHandler(func(err error) { notified = err }),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	exec, err := execution.NewExecution(i.Blueprint, shared.NewID("request_"), shared.ID(i.ID), "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := i.store.Add(context.Background(), exec); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	fenced := &ownerConflictShutdownRepository{ExecutionRepository: i.store}
+	i.store = fenced
+	if err := i.Stop(); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Stop error = %v, want owner conflict", err)
+	}
+	if fenced.calls != 1 {
+		t.Fatalf("fenced writes = %d, want one", fenced.calls)
+	}
+	if !errors.Is(notified, storage.ErrOwnerConflict) {
+		t.Fatalf("owner conflict notification = %v, want owner conflict", notified)
+	}
+	if got := i.Status(); got != StatusFailed {
+		t.Fatalf("instance status = %s, want failed", got)
+	}
+	if !errors.Is(i.Failure(), storage.ErrOwnerConflict) {
+		t.Fatalf("instance failure = %v, want owner conflict", i.Failure())
+	}
+}

@@ -388,7 +388,6 @@ func TestResolverBoundsAggregateLocalArchiveVerificationAcrossModules(t *testing
 	}
 }
 
-
 func TestLocalRegistryBoundsAggregateManifestMetadata(t *testing.T) {
 	root := t.TempDir()
 	writeLocalModule(t, root, "@acme/app", "1.0.0")
@@ -402,7 +401,6 @@ func TestLocalRegistryBoundsAggregateManifestMetadata(t *testing.T) {
 	}
 }
 
-
 func TestLocalRegistrySharesManifestBudgetAcrossQueries(t *testing.T) {
 	root := t.TempDir()
 	writeLocalModule(t, root, "@acme/a", "1.0.0")
@@ -413,7 +411,9 @@ func TestLocalRegistrySharesManifestBudgetAcrossQueries(t *testing.T) {
 	}
 	manifestPath := filepath.Join(root, "@acme", "a", "1.0.0", LocalManifestFile)
 	info, err := os.Stat(manifestPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(info.Size()))
 	if _, err := registry.Candidates(ctx, "@acme/a"); err != nil {
 		t.Fatalf("first Candidates error = %v", err)
@@ -422,7 +422,6 @@ func TestLocalRegistrySharesManifestBudgetAcrossQueries(t *testing.T) {
 		t.Fatalf("second Candidates error = %v, want shared ErrResolutionLimit", err)
 	}
 }
-
 
 func TestLocalRegistryRejectsManifestLargerThanRemainingAggregateBudget(t *testing.T) {
 	root := t.TempDir()

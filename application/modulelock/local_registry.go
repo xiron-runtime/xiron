@@ -179,17 +179,23 @@ func newLocalManifestBudget(limit int64) *localManifestBudget {
 }
 
 func (b *localManifestBudget) remainingBytes() int64 {
-	if b == nil { return 0 }
+	if b == nil {
+		return 0
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.remaining
 }
 
 func (b *localManifestBudget) consume(bytes int64) bool {
-	if b == nil || bytes < 0 { return false }
+	if b == nil || bytes < 0 {
+		return false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if bytes > b.remaining { return false }
+	if bytes > b.remaining {
+		return false
+	}
 	b.remaining -= bytes
 	return true
 }

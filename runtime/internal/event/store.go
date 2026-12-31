@@ -3,6 +3,7 @@ package event
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -10,6 +11,10 @@ import (
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 	"github.com/xiron-runtime/xiron/shared/types/core"
 )
+
+// ErrInvalidEvent identifies an event that cannot be encoded for persistence.
+// Retrying such an event cannot succeed and would permanently block the event stream.
+var ErrInvalidEvent = errors.New("invalid event")
 
 type persistedEvent struct {
 	EventID       core.ID         `json:"event_id"`
@@ -59,7 +64,7 @@ func (s *Store) SaveFenced(ctx context.Context, evt Event, ownerID string, revis
 func (s *Store) encode(evt Event) (string, []byte, error) {
 	payload, err := json.Marshal(evt.Payload)
 	if err != nil {
-		return "", nil, fmt.Errorf("marshal event payload: %w", err)
+		return "", nil, fmt.Errorf("%w: marshal payload: %v", ErrInvalidEvent, err)
 	}
 
 	pe := persistedEvent{
@@ -74,12 +79,12 @@ func (s *Store) encode(evt Event) (string, []byte, error) {
 
 	data, err := json.Marshal(pe)
 	if err != nil {
-		return "", nil, fmt.Errorf("marshal persisted event: %w", err)
+		return "", nil, fmt.Errorf("%w: marshal persisted event: %v", ErrInvalidEvent, err)
 	}
 
 	key, err := s.key(evt.Metadata.ExecutionID, evt.Metadata.EventID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("%w: event key: %v", ErrInvalidEvent, err)
 	}
 
 	return key, data, nil

@@ -21,6 +21,14 @@ func newTestStore(t *testing.T) *Store {
 	return NewStore(s)
 }
 
+func TestSaveRejectsUnencodablePayload(t *testing.T) {
+	store := newTestStore(t)
+	evt := New(ExecutionStarted, core.ID("exec_invalid"), "corr", "", map[string]any{"unsupported": make(chan int)})
+	if err := store.Save(context.Background(), evt); !errors.Is(err, ErrInvalidEvent) {
+		t.Fatalf("Save error = %v, want ErrInvalidEvent", err)
+	}
+}
+
 func TestStoreRoundTripAndListAfter(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

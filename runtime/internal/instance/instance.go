@@ -1007,6 +1007,7 @@ func (i *Instance) Events(ctx context.Context, eventID shared.ID, after shared.I
 func (i *Instance) persistEvents(ctx context.Context) {
 	sub, err := i.bus.Subscribe(event.All, 256)
 	if err != nil {
+		i.fail(fmt.Errorf("subscribe event persistence: %w", err))
 		return
 	}
 	defer sub.Close()
@@ -1018,18 +1019,27 @@ func (i *Instance) persistEvents(ctx context.Context) {
 			if !ok {
 				return
 			}
-			var persistErr error
-			if i.leaseRevision != 0 {
-				persistErr = i.eventStore.SaveFenced(ctx, evt, i.ownerID, i.leaseRevision)
-			} else {
-				persistErr = i.eventStore.Save(ctx, evt)
+			persist := func() error {
+				if i.leaseRevision != 0 {
+					return i.eventStore.SaveFenced(ctx, evt, i.ownerID, i.leaseRevision)
+				}
+				return i.eventStore.Save(ctx, evt)
 			}
-			if persistErr != nil {
-				slog.Error("persist event",
-					slog.String("event_id", string(evt.Metadata.EventID)),
-					slog.String("execution_id", string(evt.Metadata.ExecutionID)),
-					slog.String("error", persistErr.Error()),
-				)
+			persistErr := persist()
+			if errors.Is(persistErr, event.ErrInvalidEvent) {
+				i.fail(fmt.Errorf("event %s cannot be persisted: %w", evt.Metadata.EventID, persistErr))
+				return
+			}
+			if persistErr == nil {
+				continue
+			}
+			// Retain the current event and apply backpressure until storage
+			// recovers. The bus publisher will block on its bounded subscription
+			// rather than allowing event history to silently develop a gap.
+			persistErr = retryPersistence(ctx, persist)
+			if persistErr != nil && ctx.Err() == nil {
+				i.fail(fmt.Errorf("persist event %s: %w", evt.Metadata.EventID, persistErr))
+				return
 			}
 		}
 	}

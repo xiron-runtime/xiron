@@ -679,6 +679,11 @@ func (m *Manager) recoverInstance(
 	lease = m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
 		m.mu.Unlock()
+		// The cached lease became invalid while recovery was assembling and
+		// starting this instance. Publish the manager-wide ownership transition
+		// as well as failing the unpublished instance; otherwise existing
+		// runtimes could continue until a later heartbeat or fenced write.
+		m.setOwnerLease(nil)
 		err := storage.ErrOwnerConflict
 		inst.fail(err)
 		_ = inst.Stop()

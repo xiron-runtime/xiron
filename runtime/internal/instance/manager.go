@@ -385,9 +385,10 @@ func (m *Manager) failUnrecoverable(ctx context.Context, store *execution.Execut
 // setOwnerLease replaces the cached lease under the lease mutex.
 func (m *Manager) setOwnerLease(lease *storage.OwnerLeaseModel) {
 	m.ownerLeaseMu.Lock()
-	wasOwner := m.ownerLease != nil &&
-		m.ownerLease.OwnerID == m.ownerID &&
-		m.ownerLease.Revision != 0
+	// A non-empty cached lease represents an ownership epoch this manager
+	// previously held. Its owner ID may already have been replaced locally,
+	// which is precisely one of the conditions setOwnerLease must publish.
+	wasOwner := m.ownerLease != nil && m.ownerLease.Revision != 0
 	if lease == nil {
 		m.ownerLease = nil
 	} else {

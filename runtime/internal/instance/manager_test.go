@@ -427,6 +427,11 @@ func TestExecutionStartPublishFailureFailsAndDrainsInstance(t *testing.T) {
 		t.Fatal("Execute() error = nil, want closed event bus failure")
 	}
 	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "instance remained live after start-event publication failure")
+	// StatusFailed is published when shutdown begins. Join Stop so the durable
+	// execution sweep has completed before inspecting the final stored snapshot.
+	if err := inst.Stop(); err != nil {
+		t.Fatalf("wait for failed instance drain: %v", err)
+	}
 
 	executions, err := inst.ListExecutions(ctx)
 	if err != nil {

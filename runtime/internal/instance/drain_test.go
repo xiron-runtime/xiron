@@ -167,7 +167,13 @@ func TestSweepExecutionsStopsAfterOwnerConflict(t *testing.T) {
 	store := newTestStore(t)
 	repository := execution.NewExecutionStore(store)
 	instanceID := shared.ID("inst_sweep_owner_conflict")
-	blueprint := &types.ExecutionBlueprint{Metadata: shared.Metadata{ID: "sys_sweep_owner_conflict"}}
+	blueprint := &types.ExecutionBlueprint{
+		Metadata: shared.Metadata{ID: "sys_sweep_owner_conflict"},
+		Nodes: map[shared.ID]types.ExecutionNode{
+			"cap": {Capability: shared.Capability{Metadata: shared.Metadata{ID: "cap"}}},
+		},
+		EntryCapabilityIDs: []shared.ID{"cap"},
+	}
 	for i := 0; i < 2; i++ {
 		exec, err := execution.NewExecution(blueprint, shared.NewID("request_"), instanceID, "", "", "", "")
 		if err != nil {

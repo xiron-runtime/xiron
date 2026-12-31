@@ -898,7 +898,6 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 	// that loss; the fenced metadata write remains the final race-safe guard.
 	lease = m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
-		m.mu.Unlock()
 		return nil, false, storage.ErrOwnerConflict
 	}
 

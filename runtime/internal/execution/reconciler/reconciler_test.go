@@ -13,6 +13,7 @@ import (
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
 	"github.com/xiron-runtime/xiron/runtime/internal/types"
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 	core "github.com/xiron-runtime/xiron/shared/types/core"
 )
 
@@ -655,5 +656,23 @@ func TestReconcileRetriesTransientReleaseFailureWithBoundedCleanup(t *testing.T)
 	}
 	if intent.ExecutionID != claimer.ready[0].ExecutionID {
 		t.Fatal("unexpected intent identity in fixture")
+	}
+}
+
+
+func TestRunStopsOnOwnershipConflict(t *testing.T) {
+	r, claimer, _, _, _, _ := testFixture(t, "inst_owner_lost")
+	claimer.claimErr = storage.ErrOwnerConflict
+	r.cfg.Interval = time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := r.Run(ctx)
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Run error = %v, want storage.ErrOwnerConflict", err)
+	}
+	claims, _, _, _ := claimer.snapshot()
+	if len(claims) != 1 {
+		t.Fatalf("claim attempts = %d, want 1 after terminal ownership loss", len(claims))
 	}
 }

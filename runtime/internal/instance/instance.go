@@ -788,7 +788,8 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 	}
 	i.admissionMu.RLock()
 	defer i.admissionMu.RUnlock()
-	if i.Status() != StatusRunning {
+	status := i.Status()
+	if status == StatusStopping || status == StatusStopped || status == StatusFailed {
 		return fmt.Errorf("instance %s is not running", i.ID)
 	}
 	if exec == nil {

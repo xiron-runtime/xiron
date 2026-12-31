@@ -43,7 +43,8 @@ func (i *Instance) DeliverSignal(ctx context.Context, req SignalDeliveryRequest)
 	}
 	i.admissionMu.RLock()
 	defer i.admissionMu.RUnlock()
-	if i.Status() != StatusRunning {
+	status := i.Status()
+	if status == StatusStopping || status == StatusStopped || status == StatusFailed {
 		return nil, fmt.Errorf("instance %s is not running", i.ID)
 	}
 	if req.ExecutionID == "" || req.DeliveryID == "" || req.SignalName == "" {

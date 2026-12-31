@@ -270,8 +270,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		}
 		removeOutstanding(intent)
 		if err := ctx.Err(); err != nil {
-			releaseOutstanding(ctx, nil)
-			return err
+			return errors.Join(err, releaseOutstanding(ctx, nil))
 		}
 		ready := event.New(
 			event.CapabilityReady,

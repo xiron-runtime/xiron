@@ -1106,6 +1106,9 @@ func (m *Manager) removeInstance(ctx context.Context, inst *Instance, force bool
 		}
 		return nil
 	}); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			m.setOwnerLease(nil)
+		}
 		return err
 	}
 	m.mu.Lock()

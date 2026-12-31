@@ -307,6 +307,42 @@ func TestManagerFailsLiveInstancesAfterOwnershipLoss(t *testing.T) {
 	}
 }
 
+func TestInstanceAdmissionFailsRuntimeOnOwnershipConflict(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_admission_owner_loss", Version: "1.0.0", Hash: "admission_owner_loss_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_admission_owner_loss")
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := manager.Close(closeCtx); err != nil {
+			t.Errorf("close manager: %v", err)
+		}
+	})
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil || !created {
+		t.Fatalf("GetOrCreate created=%v err=%v", created, err)
+	}
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager has no owner lease")
+	}
+	if err := storage.ReleaseOwnerLease(store, ctx, manager.ownerID, lease.Revision); err != nil {
+		t.Fatalf("release owner lease: %v", err)
+	}
+	if _, err := store.AcquireOwnerLease(ctx, "replacement-admission-owner", storage.OwnerRoleProject); err != nil {
+		t.Fatalf("acquire replacement lease: %v", err)
+	}
+	if _, err := inst.Execute(ctx, map[string]any{"value": "must-not-run"}); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Execute after ownership transfer = %v, want owner conflict", err)
+	}
+	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "instance remained live after fenced admission conflict")
+}
+
 func TestManagerOwnerStateChangeHandlerTracksRelease(t *testing.T) {
 	store := newTestStore(t)
 	changes := make(chan bool, 2)

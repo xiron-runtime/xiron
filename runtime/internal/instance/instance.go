@@ -823,6 +823,9 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 		addErr = i.store.Add(ctx, exec)
 	}
 	if addErr != nil {
+		if errors.Is(addErr, storage.ErrOwnerConflict) {
+			i.fail(fmt.Errorf("execution admission lost instance ownership: %w", addErr))
+		}
 		return nil, addErr
 	}
 
@@ -972,6 +975,9 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 			persistErr = i.store.Save(ctx, exec)
 		}
 		if persistErr != nil {
+			if errors.Is(persistErr, storage.ErrOwnerConflict) {
+				i.fail(fmt.Errorf("execution cancellation lost instance ownership: %w", persistErr))
+			}
 			return fmt.Errorf("persist cancelled execution %s: %w", executionID, persistErr)
 		}
 		return nil
@@ -979,6 +985,9 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 
 	cancelled, err := i.scheduler.CancelExecution(ctx, executionID, reason)
 	if err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.fail(fmt.Errorf("execution cancellation lost instance ownership: %w", err))
+		}
 		return err
 	}
 	if !cancelled {

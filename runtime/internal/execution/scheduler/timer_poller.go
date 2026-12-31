@@ -109,7 +109,11 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
 			return 0, nil
 		}
-		return 0, errors.Join(fmt.Errorf("renew wait timer %s: %w", timer.Key, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
+		wrapped := fmt.Errorf("renew wait timer %s: %w", timer.Key, err)
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			return 0, wrapped
+		}
+		return 0, errors.Join(wrapped, s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 
 	execution, err := s.executions.Get(ctx, payload.ExecutionID)
@@ -120,7 +124,11 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return 0, s.discardClaimedTimer(ctx, timer.Key, owner)
 	}
 	if err != nil {
-		return 0, errors.Join(fmt.Errorf("load execution %s: %w", payload.ExecutionID, err), s.releaseClaimedTimer(ctx, timer.Key, owner))
+		wrapped := fmt.Errorf("load execution %s: %w", payload.ExecutionID, err)
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			return 0, wrapped
+		}
+		return 0, errors.Join(wrapped, s.releaseClaimedTimer(ctx, timer.Key, owner))
 	}
 	if execution.IsTerminal() {
 		// A terminal execution's timers belong to its own transition, so one that
@@ -290,7 +298,7 @@ func (s *Scheduler) processDueTimer(ctx context.Context, instanceID core.ID, tim
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) {
+		if errors.Is(err, executionmodel.ErrWaitTimerLeaseLost) || errors.Is(err, storage.ErrOwnerConflict) {
 			return 0, err
 		}
 		return 0, errors.Join(err, s.releaseClaimedTimer(ctx, timer.Key, owner))

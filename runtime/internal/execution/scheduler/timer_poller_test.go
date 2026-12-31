@@ -581,20 +581,32 @@ func TestPollDueTimersDoesNotWakeFutureOrAbsentDeadlines(t *testing.T) {
 
 type faultWaitStore struct {
 	*executionmodel.ExecutionStore
-	renewErr error
+	renewErr     error
+	releaseCalls int
 }
 
 func (s *faultWaitStore) RenewWaitTimerFenced(_ context.Context, _, _ string, _ time.Duration, _ string, _ uint64) error {
 	return s.renewErr
 }
 
+func (s *faultWaitStore) ReleaseWaitTimerClaimBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	s.releaseCalls++
+	return s.ExecutionStore.ReleaseWaitTimerClaimBeforeFenced(ctx, key, owner, now, runtimeOwnerID, revision)
+}
+
 type commitFaultStore struct {
 	*executionmodel.ExecutionStore
-	err error
+	err          error
+	releaseCalls int
 }
 
 func (s *commitFaultStore) SaveWaitTransition(_ context.Context, _ executionmodel.WaitTransitionRequest) (*executionmodel.WaitTransitionResult, error) {
 	return nil, s.err
+}
+
+func (s *commitFaultStore) ReleaseWaitTimerClaimBeforeFenced(ctx context.Context, key, owner string, now time.Time, runtimeOwnerID string, revision uint64) (bool, error) {
+	s.releaseCalls++
+	return s.ExecutionStore.ReleaseWaitTimerClaimBeforeFenced(ctx, key, owner, now, runtimeOwnerID, revision)
 }
 
 func TestPollDueTimersAbortsSafelyOnLeaseLoss(t *testing.T) {
@@ -618,6 +630,23 @@ func TestPollDueTimersAbortsSafelyOnLeaseLoss(t *testing.T) {
 		}
 		if _, err := h.raw.GetTimer(h.ctx, key); err != nil {
 			t.Fatalf("timer was removed despite lease loss: %v", err)
+		}
+	})
+
+	t.Run("renewal reports runtime owner conflict without cleanup write", func(t *testing.T) {
+		h := newWaitHarness(t)
+		sched := h.scheduler(t)
+		due := time.Now().UTC().Add(-time.Minute)
+		enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+		fault := &faultWaitStore{ExecutionStore: h.store, renewErr: storage.ErrOwnerConflict}
+		sched.waitStore = fault
+
+		_, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+		if !errors.Is(err, storage.ErrOwnerConflict) {
+			t.Fatalf("PollDueTimers error = %v, want owner conflict", err)
+		}
+		if fault.releaseCalls != 0 {
+			t.Fatalf("released timer claim %d times after owner conflict, want no further writes", fault.releaseCalls)
 		}
 	})
 

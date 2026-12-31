@@ -337,8 +337,18 @@ func TestInstanceAdmissionFailsRuntimeOnOwnershipConflict(t *testing.T) {
 	if _, err := store.AcquireOwnerLease(ctx, "replacement-admission-owner", storage.OwnerRoleProject); err != nil {
 		t.Fatalf("acquire replacement lease: %v", err)
 	}
-	if _, err := inst.Execute(ctx, map[string]any{"value": "must-not-run"}); !errors.Is(err, storage.ErrOwnerConflict) {
-		t.Fatalf("Execute after ownership transfer = %v, want owner conflict", err)
+	executeResult := make(chan error, 1)
+	go func() {
+		_, executeErr := inst.Execute(ctx, map[string]any{"value": "must-not-run"})
+		executeResult <- executeErr
+	}()
+	select {
+	case err := <-executeResult:
+		if !errors.Is(err, storage.ErrOwnerConflict) {
+			t.Fatalf("Execute after ownership transfer = %v, want owner conflict", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Execute deadlocked while failing the instance after fenced admission conflict")
 	}
 	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "instance remained live after fenced admission conflict")
 }

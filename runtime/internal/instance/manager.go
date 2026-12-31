@@ -527,6 +527,24 @@ func (m *Manager) saveMetadata(ctx context.Context, rec metadata) error {
 	return m.metadata.SaveFenced(ctx, rec, ownerID, revision)
 }
 
+// persistFailedInstance records runtime-owned failure after Instance.Stop has
+// drained all goroutines and resources. The manager lock orders this write after
+// initial GetOrCreate metadata publication and prevents a stale replacement from
+// overwriting the record for a newer instance with the same ID.
+func (m *Manager) persistFailedInstance(inst *Instance) error {
+	if inst == nil || inst.Status() != StatusFailed {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current, ok := m.instancesByID[inst.ID]; ok && current != inst {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return m.saveMetadata(ctx, recordFor(inst, StatusFailed))
+}
+
 // recoverInstance rebuilds the runtime for an instance that has unfinished
 // durable work, attaches every execution to it, and starts it. The metadata-only
 // instance restored earlier remains in the maps if any step fails, so a failed
@@ -565,6 +583,7 @@ func (m *Manager) recoverInstance(
 		WithExecutionPolicy(m.executionPolicy),
 		WithOwner(m.ownerID),
 		WithLeaseRevision(lease.Revision),
+		WithFailureHandler(m.persistFailedInstance),
 	)
 	if err != nil {
 		return fmt.Errorf("create recovery instance %s: %w", rec.ID, err)
@@ -863,7 +882,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		execOpt, WithDetachedDrainTimeout(m.detachedDrainTimeout), WithBuiltinPolicy(m.builtinPolicy), WithDurability(m.durability),
 		WithExecutionPolicy(m.executionPolicy),
 		WithOwner(m.ownerID),
-		WithLeaseRevision(lease.Revision))
+		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance))
 	if err != nil {
 		return nil, false, err
 	}
@@ -935,7 +954,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.saveMetadata(ctx, recordFor(i, StatusStopped)); err != nil {
+	if err := m.saveMetadata(ctx, recordFor(i, i.Status())); err != nil {
 		return fmt.Errorf("persist instance metadata for %s: %w", i.ID, err)
 	}
 	return nil

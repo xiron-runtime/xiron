@@ -91,6 +91,54 @@ func TestNonOwnerHistoryManagerDoesNotSweepExecutions(t *testing.T) {
 	}
 }
 
+func TestRuntimeFailurePersistsManagerMetadata(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_failure_metadata", Version: "1.0.0", Hash: "failure_metadata_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_failure_metadata")
+
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityHistory))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	if !created {
+		t.Fatal("expected a newly created instance")
+	}
+
+	cause := errors.New("injected scheduler failure")
+	inst.fail(cause)
+	waitFor(t, 5*time.Second, func() bool {
+		rec, loadErr := manager.metadata.Get(ctx, inst.ID)
+		return loadErr == nil && rec.Status == StatusFailed
+	}, "runtime failure was not persisted to instance metadata")
+
+	rec, err := manager.metadata.Get(ctx, inst.ID)
+	if err != nil {
+		t.Fatalf("reload failed instance metadata: %v", err)
+	}
+	if rec.Status != StatusFailed {
+		t.Fatalf("persisted status = %s, want %s", rec.Status, StatusFailed)
+	}
+
+	// A subsequent manager must preserve the terminal failed state rather than
+	// treating the instance as an interrupted running runtime.
+	next, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityHistory))
+	if err != nil {
+		t.Fatalf("restore manager: %v", err)
+	}
+	restored, ok := next.GetByID(inst.ID)
+	if !ok {
+		t.Fatal("failed instance metadata was not restored")
+	}
+	if restored.Status() != StatusFailed {
+		t.Fatalf("restored status = %s, want %s", restored.Status(), StatusFailed)
+	}
+}
+
 func TestWithExecutorsInvalidPayloadReturnsError(t *testing.T) {
 	_, err := withExecutors(assembly.RegisteredAssembly{
 		Key:                     protocol.InstanceKey{AssemblyID: "sys_test"},

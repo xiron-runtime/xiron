@@ -73,6 +73,9 @@ type options struct {
 	// ownership. Hosts can use it to keep discovery metadata accurate.
 	onOwnerChanged func(bool)
 
+	// onFailure persists the terminal failed state after runtime cleanup.
+	onFailure func(*Instance) error
+
 	// ownerID is the execution-owner lease holder this instance uses when
 	// fencing transition commits and dispatch-intent claims. When empty in
 	// durable mode the instance acquires the store lease itself; when supplied
@@ -153,6 +156,12 @@ func WithOwnerStateChangeHandler(handler func(bool)) Option {
 	}
 }
 
+// WithFailureHandler registers manager-owned persistence for runtime failures.
+// The handler runs after all runtime goroutines and resources have been drained.
+func WithFailureHandler(handler func(*Instance) error) Option {
+	return func(o *options) { o.onFailure = handler }
+}
+
 // WithOwner sets the execution-owner lease holder this instance uses when
 // fencing transition commits and dispatch-intent claims. When empty in
 // durable mode the instance acquires the store lease itself; when supplied
@@ -185,6 +194,7 @@ type Instance struct {
 	stopDone    chan struct{}
 	stopErr     error
 	failureErr  error
+	onFailure   func(*Instance) error
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -490,6 +500,7 @@ func New(
 		timerPollInterval:  executionPolicy.TimerPollInterval,
 		waitLifecycle:      lifecycle,
 		dispatchReconciler: dispatchReconciler,
+		onFailure:          optsApplied.onFailure,
 	}
 
 	return i, nil
@@ -723,12 +734,23 @@ func (i *Instance) Stop() error {
 	}
 
 	i.mu.Lock()
-	i.stopErr = sweepErr
 	if failed {
 		i.status = StatusFailed
 	} else {
 		i.status = StatusStopped
 	}
+	i.mu.Unlock()
+
+	// Persist failure only after cleanup has completed. Keep stopDone open until
+	// the callback finishes so concurrent Stop callers observe the same result.
+	if failed && i.onFailure != nil {
+		if err := i.onFailure(i); err != nil {
+			sweepErr = errors.Join(sweepErr, fmt.Errorf("persist failed instance metadata: %w", err))
+		}
+	}
+
+	i.mu.Lock()
+	i.stopErr = sweepErr
 	close(i.stopDone)
 	i.mu.Unlock()
 	return sweepErr

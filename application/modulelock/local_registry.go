@@ -1,6 +1,7 @@
 package modulelock
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -352,7 +353,7 @@ func (r *LocalRegistry) candidatesWithSharedBudgets(ctx context.Context, id stri
 			return nil, fmt.Errorf("close local Module %s@%s release root: %w", id, version, closeErr)
 		}
 		var manifest localModuleManifest
-		decoder := json.NewDecoder(strings.NewReader(string(manifestBytes)))
+		decoder := json.NewDecoder(bytes.NewReader(manifestBytes))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&manifest); err != nil {
 			return nil, fmt.Errorf("decode local Module %s@%s: %w", id, version, err)

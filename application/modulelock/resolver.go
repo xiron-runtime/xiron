@@ -206,7 +206,7 @@ func (r *Resolver) resolveWithResourceBudgets(ctx context.Context, roots map[str
 
 	cache := make(map[string][]Candidate)
 	budget := maxResolverSearchStates
-	resolved, err := r.search(ctx, constraints, map[string]Candidate{}, cache, &budget)
+	resolved, err := r.search(ctx, constraints, map[string]Candidate{}, cache, &budget, requirementCount(constraints))
 	if err != nil {
 		return Lock{}, err
 	}
@@ -263,6 +263,7 @@ func (r *Resolver) search(
 	selected map[string]Candidate,
 	cache map[string][]Candidate,
 	budget *int,
+	requirements int,
 ) (map[string]Candidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -343,8 +344,7 @@ func (r *Resolver) search(
 		// Check the aggregate edge budget before cloning constraint maps or
 		// appending dependency requirements. This prevents an oversized graph
 		// from allocating its full expanded representation before rejection.
-		currentRequirements := requirementCount(constraints)
-		if len(candidate.Module.Dependencies) > maxResolverRequirements-currentRequirements {
+		if requirements > maxResolverRequirements || len(candidate.Module.Dependencies) > maxResolverRequirements-requirements {
 			lastErr = fmt.Errorf("%w: dependency requirement count exceeds %d", ErrResolutionLimit, maxResolverRequirements)
 			continue
 		}
@@ -358,7 +358,7 @@ func (r *Resolver) search(
 			lastErr = ErrDependencyCycle
 			continue
 		}
-		resolved, err := r.search(ctx, nextConstraints, nextSelected, cache, budget)
+		resolved, err := r.search(ctx, nextConstraints, nextSelected, cache, budget, requirements+len(candidate.Module.Dependencies))
 		if err == nil {
 			return resolved, nil
 		}

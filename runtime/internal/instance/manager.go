@@ -228,6 +228,12 @@ func (m *Manager) reconcile(ctx context.Context) error {
 			ownerRevision,
 		)
 		if err != nil {
+			if errors.Is(err, storage.ErrOwnerConflict) {
+				// History-mode restore can write terminal execution transitions.
+				// Its transaction fence is authoritative; propagate the loss to
+				// every runtime rather than returning with the lease cached.
+				m.setOwnerLease(nil)
+			}
 			return fmt.Errorf("restore instance %s: %w", rec.ID, err)
 		}
 		m.instancesByID[rec.ID] = i
@@ -308,6 +314,11 @@ func (m *Manager) recoverExecutions(ctx context.Context) error {
 			return fmt.Errorf("recover instance %s against %s: %w", instanceID, key.String(), err)
 		}
 		if err := m.recoverInstance(ctx, rec, reg, executions, byID, execStore); err != nil {
+			if errors.Is(err, storage.ErrOwnerConflict) {
+				// Adoption and scheduler recovery are fenced operations. A
+				// conflict invalidates the manager epoch, not just this instance.
+				m.setOwnerLease(nil)
+			}
 			return err
 		}
 	}

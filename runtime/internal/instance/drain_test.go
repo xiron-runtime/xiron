@@ -518,3 +518,53 @@ func TestShutdownSweepRetriesTransientExecutionWrite(t *testing.T) {
 		t.Fatalf("persisted status = %s, want %s", got, execution.StatusFailed)
 	}
 }
+
+
+// Concurrent Stop callers must share one shutdown operation. In particular,
+// a second caller must not close the registry or bus while the first caller is
+// still draining runtime goroutines.
+func TestConcurrentStopWaitsForSingleShutdown(t *testing.T) {
+	store := newTestStore(t)
+	i := startBlockingInstance(t, store)
+
+	drainStarted := make(chan struct{})
+	releaseDrain := make(chan struct{})
+	i.wg.Add(1)
+	go func() {
+		defer i.wg.Done()
+		<-i.ctx.Done()
+		close(drainStarted)
+		<-releaseDrain
+	}()
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- i.Stop() }()
+	select {
+	case <-drainStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Stop did not enter the runtime drain")
+	}
+
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- i.Stop() }()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Stop returned before the shared drain completed: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseDrain)
+	for name, done := range map[string]<-chan error{"first": firstDone, "second": secondDone} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("%s Stop returned an error: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s Stop did not finish", name)
+		}
+	}
+	if got := i.Status(); got != StatusStopped {
+		t.Fatalf("instance status = %s, want %s", got, StatusStopped)
+	}
+}

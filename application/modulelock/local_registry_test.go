@@ -408,10 +408,15 @@ func TestLocalRegistrySharesManifestBudgetAcrossQueries(t *testing.T) {
 	writeLocalModule(t, root, "@acme/a", "1.0.0")
 	writeLocalModule(t, root, "@acme/b", "1.0.0")
 	registry, err := NewLocalRegistry("workspace", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(root, "@acme", "a", "1.0.0", LocalManifestFile)
+	info, err := os.Stat(manifestPath)
 	if err != nil { t.Fatal(err) }
-	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(1))
-	if _, err := registry.Candidates(ctx, "@acme/a"); !errors.Is(err, ErrResolutionLimit) {
-		t.Fatalf("first Candidates error = %v, want ErrResolutionLimit", err)
+	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(info.Size()))
+	if _, err := registry.Candidates(ctx, "@acme/a"); err != nil {
+		t.Fatalf("first Candidates error = %v", err)
 	}
 	if _, err := registry.Candidates(ctx, "@acme/b"); !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("second Candidates error = %v, want shared ErrResolutionLimit", err)

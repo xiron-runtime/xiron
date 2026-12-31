@@ -343,6 +343,47 @@ func TestInstanceAdmissionFailsRuntimeOnOwnershipConflict(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "instance remained live after fenced admission conflict")
 }
 
+func TestExecutionStartPublishFailureFailsAndDrainsInstance(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_start_publish_failure", Version: "1.0.0", Hash: "start_publish_failure_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_start_publish_failure")
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := manager.Close(closeCtx); err != nil {
+			t.Errorf("close manager: %v", err)
+		}
+	})
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil || !created {
+		t.Fatalf("GetOrCreate created=%v err=%v", created, err)
+	}
+
+	// Force the post-admission event publication to fail. The execution record
+	// has already been committed at this point and must not remain pending.
+	inst.Bus().Close()
+	if _, err := inst.Execute(ctx, map[string]any{"value": "persisted-before-publish"}); err == nil {
+		t.Fatal("Execute() error = nil, want closed event bus failure")
+	}
+	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "instance remained live after start-event publication failure")
+
+	executions, err := inst.ListExecutions(ctx)
+	if err != nil {
+		t.Fatalf("list admitted execution: %v", err)
+	}
+	if len(executions) != 1 {
+		t.Fatalf("persisted executions = %d, want exactly one admitted execution", len(executions))
+	}
+	if !executions[0].IsTerminal() {
+		t.Fatalf("admitted execution status = %s, want terminal status after failed publication", executions[0].Status())
+	}
+}
+
 func TestManagerOwnerStateChangeHandlerTracksRelease(t *testing.T) {
 	store := newTestStore(t)
 	changes := make(chan bool, 2)

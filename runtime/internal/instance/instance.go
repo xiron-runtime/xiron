@@ -839,7 +839,13 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 			event.ExecutionStartedPayload{Params: input},
 		),
 	); err != nil {
-		return nil, fmt.Errorf("publish execution start: %w", err)
+		// Admission is already durable. If the start event cannot be delivered,
+		// the pending record would otherwise survive without ever reaching the
+		// scheduler. Fail the instance so Stop drains the runtime and terminalizes
+		// that abandoned execution through the normal fenced shutdown sweep.
+		publishErr := fmt.Errorf("publish execution start: %w", err)
+		i.fail(publishErr)
+		return nil, publishErr
 	}
 
 	return exec, nil
@@ -906,6 +912,9 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 		adoptErr = store.Adopt(ctx, exec)
 	}
 	if adoptErr != nil {
+		if errors.Is(adoptErr, storage.ErrOwnerConflict) {
+			i.fail(fmt.Errorf("execution recovery lost instance ownership: %w", adoptErr))
+		}
 		return adoptErr
 	}
 
@@ -914,7 +923,13 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 	} else {
 		i.scopes.Bind(exec.ID)
 	}
-	return i.scheduler.RecoverExecution(ctx, exec)
+	if err := i.scheduler.RecoverExecution(ctx, exec); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.fail(fmt.Errorf("execution recovery lost instance ownership: %w", err))
+		}
+		return err
+	}
+	return nil
 }
 
 // ErrExecutionNotFound reports that no execution carries the requested ID on

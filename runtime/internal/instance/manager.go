@@ -1040,6 +1040,9 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	}
 
 	if err := i.Stop(); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			m.setOwnerLease(nil)
+		}
 		return err
 	}
 
@@ -1093,6 +1096,9 @@ func (m *Manager) removeInstance(ctx context.Context, inst *Instance, force bool
 		}
 	}
 	if err := inst.Stop(); err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			m.setOwnerLease(nil)
+		}
 		return err
 	}
 

@@ -384,8 +384,31 @@ func (m *Manager) setOwnerLease(lease *storage.OwnerLeaseModel) {
 		!storage.LeaseExpired(m.ownerLease)
 	m.ownerLeaseMu.Unlock()
 
+	if wasOwner && !isOwner {
+		// Stop live runtimes as soon as the manager learns that its fencing
+		// epoch is no longer authoritative. Store-side fencing remains the
+		// final guard, but leaving schedulers alive would waste work and allow
+		// them to continue accepting in-memory activity until the next write.
+		go m.failInstancesOnOwnershipLoss()
+	}
 	if wasOwner != isOwner && m.onOwnerChanged != nil {
 		m.onOwnerChanged(isOwner)
+	}
+}
+
+// failInstancesOnOwnershipLoss snapshots the manager's instances before
+// initiating failure. Instance cleanup invokes manager callbacks, so no manager
+// lock may be held while fail starts its shutdown path.
+func (m *Manager) failInstancesOnOwnershipLoss() {
+	m.mu.RLock()
+	instances := make([]*Instance, 0, len(m.instancesByID))
+	for _, inst := range m.instancesByID {
+		instances = append(instances, inst)
+	}
+	m.mu.RUnlock()
+
+	for _, inst := range instances {
+		inst.fail(storage.ErrOwnerConflict)
 	}
 }
 
@@ -870,6 +893,15 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Ownership may have changed while the immutable assembly was loading.
+	// Recheck under the instance-map lock before starting another runtime.
+	if err := m.enforceOwner(); err != nil {
+		return nil, false, err
+	}
+	lease = m.ownerLeaseSnapshot()
+	if lease == nil {
+		return nil, false, storage.ErrOwnerConflict
+	}
 
 	id := core.NewID("inst_")
 	if previous, ok := m.instancesByKey[canonical]; ok {

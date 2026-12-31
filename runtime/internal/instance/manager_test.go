@@ -267,6 +267,44 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	}
 }
 
+func TestManagerFailsLiveInstancesAfterOwnershipLoss(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_owner_loss_shutdown", Version: "1.0.0", Hash: "owner_loss_shutdown_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_owner_loss_shutdown")
+
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create owner manager: %v", err)
+	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	if !created || inst.Status() != StatusRunning {
+		t.Fatalf("instance created=%v status=%s, want running instance", created, inst.Status())
+	}
+
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager has no owner lease")
+	}
+	if err := storage.ReleaseOwnerLease(store, ctx, manager.ownerID, lease.Revision); err != nil {
+		t.Fatalf("release original owner lease: %v", err)
+	}
+	if _, err := store.AcquireOwnerLease(ctx, "replacement-owner", storage.OwnerRoleProject); err != nil {
+		t.Fatalf("acquire replacement owner lease: %v", err)
+	}
+	if manager.renewOwnerLease(ctx) {
+		t.Fatal("heartbeat reported continued ownership after lease transfer")
+	}
+
+	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed }, "live instance was not failed after ownership loss")
+	if _, err := inst.Execute(ctx, map[string]any{"value": "must-not-run"}); err == nil {
+		t.Fatal("instance accepted execution after ownership loss")
+	}
+}
+
 func TestManagerOwnerStateChangeHandlerTracksRelease(t *testing.T) {
 	store := newTestStore(t)
 	changes := make(chan bool, 2)

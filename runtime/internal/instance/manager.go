@@ -920,12 +920,16 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	// Ownership may have been revoked while the immutable assembly was
 	// loading. Do not start a runtime if the heartbeat has already published
 	// that loss; the fenced metadata write remains the final race-safe guard.
 	lease = m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
+		m.mu.Unlock()
+		// The cached lease may expire while the assembly is being loaded,
+		// before the heartbeat publishes the loss. Clear it outside m.mu so
+		// ownership callbacks and instance shutdown cannot re-enter this lock.
+		m.setOwnerLease(nil)
 		return nil, false, storage.ErrOwnerConflict
 	}
 
@@ -938,6 +942,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 
 	execOpt, err := withExecutors(reg)
 	if err != nil {
+		m.mu.Unlock()
 		return nil, false, err
 	}
 	i, err := New(m.parent, string(id), canonical, &reg.Assembly, m.workers, m.store,
@@ -946,9 +951,11 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		WithOwner(m.ownerID),
 		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance))
 	if err != nil {
+		m.mu.Unlock()
 		return nil, false, err
 	}
 	if err := i.Start(); err != nil {
+		m.mu.Unlock()
 		return nil, false, err
 	}
 
@@ -957,12 +964,14 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 	if err := m.saveMetadata(ctx, recordFor(i, i.Status())); err != nil {
 		delete(m.instancesByKey, canonical)
 		delete(m.instancesByID, string(id))
+		m.mu.Unlock()
 		stopErr := i.Stop()
 		return nil, false, errors.Join(
 			fmt.Errorf("persist instance metadata for %s: %w", i.ID, err),
 			stopErr,
 		)
 	}
+	m.mu.Unlock()
 	return i, true, nil
 }
 

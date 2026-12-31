@@ -659,7 +659,6 @@ func TestReconcileRetriesTransientReleaseFailureWithBoundedCleanup(t *testing.T)
 	}
 }
 
-
 func TestRunStopsOnOwnershipConflict(t *testing.T) {
 	r, claimer, _, _, _, _ := testFixture(t, "inst_owner_lost")
 	claimer.claimErr = storage.ErrOwnerConflict

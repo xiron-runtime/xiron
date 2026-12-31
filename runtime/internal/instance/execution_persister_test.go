@@ -70,7 +70,6 @@ func TestRetryPersistenceDoesNotRetryOwnerConflict(t *testing.T) {
 	}
 }
 
-
 func TestRetryPersistenceStopsOnUnsupportedFencedRepository(t *testing.T) {
 	var attempts atomic.Int32
 	err := retryPersistence(context.Background(), func() error {

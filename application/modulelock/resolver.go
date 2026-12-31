@@ -17,13 +17,13 @@ var (
 )
 
 const (
-	maxResolverModules            = maxLockModules
-	maxResolverCandidates         = 1024
-	maxResolverTotalCandidates    = 16384
-	maxResolverDependencies       = 1024
-	maxResolverSearchStates       = 100000
-	maxResolverRequirements       = maxLockDependencyEdges
-	maxResolverArchiveBytes int64 = 1 << 30
+	maxResolverModules               = maxLockModules
+	maxResolverCandidates            = 1024
+	maxResolverTotalCandidates       = 16384
+	maxResolverDependencies          = 1024
+	maxResolverSearchStates          = 100000
+	maxResolverRequirements          = maxLockDependencyEdges
+	maxResolverArchiveBytes    int64 = 1 << 30
 )
 
 type resolverCandidateBudgetKey struct{}

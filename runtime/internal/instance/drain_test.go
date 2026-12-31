@@ -153,6 +153,40 @@ func startBlockingExecution(t *testing.T, i *Instance) *execution.Execution {
 // the only thing that can give a still-running execution a terminal state.
 // A component failure must close execution admission and cancel sibling
 // runtime loops. Stop remains the owner of the final drain and resource cleanup.
+type ownerConflictSweepRepository struct {
+	contracts.ExecutionRepository
+	calls int
+}
+
+func (r *ownerConflictSweepRepository) SaveTransition(context.Context, *execution.Execution, []*execution.DispatchIntent, string, uint64) error {
+	r.calls++
+	return storage.ErrOwnerConflict
+}
+
+func TestSweepExecutionsStopsAfterOwnerConflict(t *testing.T) {
+	store := newTestStore(t)
+	repository := execution.NewExecutionStore(store)
+	instanceID := shared.ID("inst_sweep_owner_conflict")
+	blueprint := &types.ExecutionBlueprint{Metadata: shared.Metadata{ID: "sys_sweep_owner_conflict"}}
+	for i := 0; i < 2; i++ {
+		exec, err := execution.NewExecution(blueprint, shared.NewID("request_"), instanceID, "", "", "", "")
+		if err != nil {
+			t.Fatalf("new execution: %v", err)
+		}
+		if err := repository.Add(context.Background(), exec); err != nil {
+			t.Fatalf("add execution: %v", err)
+		}
+	}
+	fenced := &ownerConflictSweepRepository{ExecutionRepository: repository}
+	err := sweepExecutions(context.Background(), fenced, instanceID, errors.New("instance stopped"), "owner", 1, nil)
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("sweepExecutions error = %v, want owner conflict", err)
+	}
+	if fenced.calls != 1 {
+		t.Fatalf("attempted %d fenced writes after owner conflict, want exactly 1", fenced.calls)
+	}
+}
+
 func TestRuntimeFailureClosesAdmissionAndCancelsInstance(t *testing.T) {
 	store := newTestStore(t)
 	i := startBlockingInstance(t, store)

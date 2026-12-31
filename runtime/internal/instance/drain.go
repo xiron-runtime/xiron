@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
 	shared "github.com/xiron-runtime/xiron/shared/types/core"
 )
@@ -144,7 +145,13 @@ func sweepExecutions(ctx context.Context, store contracts.ExecutionRepository, i
 			return store.Save(ctx, exec)
 		})
 		if saveErr != nil {
-			failures = append(failures, fmt.Errorf("persist failed execution %s: %w", exec.ID, saveErr))
+			wrapped := fmt.Errorf("persist failed execution %s: %w", exec.ID, saveErr)
+			if errors.Is(saveErr, storage.ErrOwnerConflict) {
+				// The fencing epoch is invalid. No later execution in this sweep
+				// may issue another durable mutation under the rejected owner.
+				return errors.Join(append(failures, wrapped)...)
+			}
+			failures = append(failures, wrapped)
 		}
 	}
 	return errors.Join(failures...)

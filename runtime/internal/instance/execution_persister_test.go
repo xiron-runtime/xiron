@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 
 func TestRetryPersistenceCommitsAfterTransientFailures(t *testing.T) {
@@ -51,5 +53,20 @@ func TestRetryPersistenceStopsOnContextCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("retry did not stop after cancellation")
+	}
+}
+
+
+func TestRetryPersistenceDoesNotRetryOwnerConflict(t *testing.T) {
+	var attempts atomic.Int32
+	err := retryPersistence(context.Background(), func() error {
+		attempts.Add(1)
+		return storage.ErrOwnerConflict
+	})
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("retry error = %v, want owner conflict", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempt count = %d, want 1 for permanent ownership loss", got)
 	}
 }

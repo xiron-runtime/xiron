@@ -564,7 +564,9 @@ func (i *Instance) Start() error {
 	if i.execPersister != nil {
 		go func() {
 			defer i.wg.Done()
-			_ = i.execPersister.Run(i.ctx)
+			if err := i.execPersister.Run(i.ctx); err != nil {
+				i.fail(fmt.Errorf("execution persistence failed: %w", err))
+			}
 		}()
 	}
 	if durable {

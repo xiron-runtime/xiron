@@ -82,6 +82,7 @@ func (p *executionPersister) Run(ctx context.Context) error {
 					slog.String("execution_id", string(received.Metadata.ExecutionID)),
 					slog.String("error", err.Error()),
 				)
+				return err
 			}
 		}
 	}
@@ -139,6 +140,11 @@ func retryPersistence(ctx context.Context, persist func() error) error {
 			return nil
 		} else {
 			lastErr = err
+			// These errors are deterministic for the current operation or
+			// ownership epoch. Repeating the same write cannot make progress.
+			if errors.Is(err, storage.ErrOwnerConflict) || errors.Is(err, event.ErrInvalidEvent) {
+				return err
+			}
 		}
 		timer := time.NewTimer(backoff)
 		select {

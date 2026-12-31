@@ -20,6 +20,7 @@ const (
 	maxResolverModules               = maxLockModules
 	maxResolverCandidates            = 1024
 	maxResolverTotalCandidates       = 16384
+	maxResolverCandidateMetadataBytes int64 = 64 << 20
 	maxResolverDependencies          = 1024
 	maxResolverSearchStates          = 100000
 	maxResolverRequirements          = maxLockDependencyEdges
@@ -30,18 +31,39 @@ type resolverCandidateBudgetKey struct{}
 
 type resolverCandidateBudget struct {
 	remaining int
+	limit int
+	metadataRemaining int64
+	metadataLimit int64
 }
 
-func newResolverCandidateBudget(limit int) *resolverCandidateBudget {
-	return &resolverCandidateBudget{remaining: limit}
+func newResolverCandidateBudget(candidateLimit int, metadataLimit int64) *resolverCandidateBudget {
+	return &resolverCandidateBudget{remaining: candidateLimit, limit: candidateLimit, metadataRemaining: metadataLimit, metadataLimit: metadataLimit}
 }
 
 func (b *resolverCandidateBudget) consume(count int) bool {
-	if b == nil || count < 0 || count > b.remaining {
-		return false
-	}
+	if b == nil || count < 0 || count > b.remaining { return false }
 	b.remaining -= count
 	return true
+}
+
+func (b *resolverCandidateBudget) consumeMetadata(bytes int64) bool {
+	if b == nil || bytes < 0 || bytes > b.metadataRemaining { return false }
+	b.metadataRemaining -= bytes
+	return true
+}
+
+func candidateMetadataSize(candidates []Candidate, limit int64) int64 {
+	var total int64
+	add := func(value string) { if total > limit-int64(len(value)) { total = limit+1; return }; total += int64(len(value)) }
+	entry := func() { if total > limit-32 { total = limit+1; return }; total += 32 }
+	for _, candidate := range candidates {
+		m := candidate.Module
+		for _, value := range []string{m.Requested,m.Version,m.Source.Type,m.Source.Identity,m.Source.Repository,m.Source.Release,m.Source.Asset,m.Registry,m.Archive.SHA256,m.Manifest.SHA256} { add(value) }
+		for id, constraint := range m.Dependencies { entry(); add(id); add(constraint) }
+		for id, executor := range m.Executors { entry(); add(id); add(executor.Protocol); add(executor.Runtime); for target,digest := range executor.Artifacts { entry(); add(target); add(digest) } }
+		if total > limit { return total }
+	}
+	return total
 }
 
 // CandidateProvider interface for candidate source aggregation.
@@ -83,6 +105,10 @@ func (r *Resolver) resolveWithArchiveBudget(ctx context.Context, roots map[strin
 }
 
 func (r *Resolver) resolveWithBudgets(ctx context.Context, roots map[string]Requirement, project *Project, archiveLimit int64, candidateLimit int) (Lock, error) {
+	return r.resolveWithResourceBudgets(ctx, roots, project, archiveLimit, candidateLimit, maxResolverCandidateMetadataBytes)
+}
+
+func (r *Resolver) resolveWithResourceBudgets(ctx context.Context, roots map[string]Requirement, project *Project, archiveLimit int64, candidateLimit int, metadataLimit int64) (Lock, error) {
 	if ctx == nil {
 		return Lock{}, errors.New("Module resolution context is nil")
 	}
@@ -95,11 +121,11 @@ func (r *Resolver) resolveWithBudgets(ctx context.Context, roots map[string]Requ
 	if len(roots) > maxResolverModules {
 		return Lock{}, fmt.Errorf("%w: root Module count %d exceeds %d", ErrResolutionLimit, len(roots), maxResolverModules)
 	}
-	if archiveLimit <= 0 || candidateLimit <= 0 {
+	if archiveLimit <= 0 || candidateLimit <= 0 || metadataLimit <= 0 {
 		return Lock{}, fmt.Errorf("%w: archive verification budget must be positive", ErrResolutionLimit)
 	}
 	ctx = context.WithValue(ctx, localArchiveBudgetKey{}, newLocalArchiveBudget(archiveLimit))
-	ctx = context.WithValue(ctx, resolverCandidateBudgetKey{}, newResolverCandidateBudget(candidateLimit))
+	ctx = context.WithValue(ctx, resolverCandidateBudgetKey{}, newResolverCandidateBudget(candidateLimit, metadataLimit))
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))
 	for id, requirement := range roots {
@@ -222,6 +248,10 @@ func (r *Resolver) search(
 		candidateBudget, ok := ctx.Value(resolverCandidateBudgetKey{}).(*resolverCandidateBudget)
 		if !ok || candidateBudget == nil || !candidateBudget.consume(len(candidates)) {
 			return nil, fmt.Errorf("%w: aggregate candidate count exceeds %d", ErrResolutionLimit, maxResolverTotalCandidates)
+		}
+		metadataBytes := candidateMetadataSize(candidates, candidateBudget.metadataLimit)
+		if !candidateBudget.consumeMetadata(metadataBytes) {
+			return nil, fmt.Errorf("%w: aggregate candidate metadata exceeds %d bytes", ErrResolutionLimit, candidateBudget.metadataLimit)
 		}
 		candidates, err = normalizeCandidates(nextID, candidates)
 		if err != nil {

@@ -278,3 +278,16 @@ func TestResolverBoundsAggregateCandidateSetsAcrossModules(t *testing.T) {
 		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for aggregate candidate budget", err)
 	}
 }
+
+func TestResolverBoundsAggregateCandidateMetadata(t *testing.T) {
+	catalog := candidateCatalog{
+		"@acme/a": {candidate("1.0.0", "1.0.0", "a", map[string]string{"@acme/dep": "1.0.0"})},
+		"@acme/dep": {candidate("1.0.0", "1.0.0", "dep", map[string]string{})},
+	}
+	_, err := (&Resolver{Provider: catalog}).resolveWithResourceBudgets(context.Background(), map[string]Requirement{
+		"@acme/a": {Version: "1.0.0"},
+	}, nil, maxResolverArchiveBytes, maxResolverTotalCandidates, 64)
+	if !errors.Is(err, ErrResolutionLimit) {
+		t.Fatalf("Resolve error = %v, want ErrResolutionLimit for aggregate metadata budget", err)
+	}
+}

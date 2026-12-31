@@ -624,6 +624,10 @@ func (i *Instance) pollTimers(ctx context.Context) {
 				return
 			}
 			if _, err := i.scheduler.ExpireExecutionDeadlines(ctx, shared.ID(i.ID)); err != nil {
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					i.fail(fmt.Errorf("execution deadline expiration lost execution ownership: %w", err))
+					return
+				}
 				slog.Warn("expire execution deadlines",
 					slog.String("instance", i.ID), slog.String("error", err.Error()))
 			}

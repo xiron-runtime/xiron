@@ -3,6 +3,7 @@ package instance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -755,5 +756,32 @@ func TestStopPublishesSweepOwnershipConflict(t *testing.T) {
 	}
 	if !errors.Is(i.Failure(), storage.ErrOwnerConflict) {
 		t.Fatalf("instance failure = %v, want owner conflict", i.Failure())
+	}
+}
+
+
+func TestRuntimeFailurePublishesOwnershipConflictToManager(t *testing.T) {
+	store := newTestStore(t)
+	var notified error
+	assembly := blockingAssembly()
+	i, err := New(context.Background(), "inst_runtime_owner_conflict", protocol.InstanceKey{
+		AssemblyID: "sys_blocking", Version: "1.0.0",
+	}, &assembly, 1, store, WithOwnerConflictHandler(func(err error) { notified = err }))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	failure := fmt.Errorf("scheduler persistence: %w", storage.ErrOwnerConflict)
+	i.Start()
+	i.fail(failure)
+	if !errors.Is(notified, storage.ErrOwnerConflict) {
+		t.Fatalf("manager notification = %v, want owner conflict", notified)
+	}
+	if !errors.Is(i.Failure(), storage.ErrOwnerConflict) {
+		t.Fatalf("instance failure = %v, want owner conflict", i.Failure())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := i.WaitStopped(ctx); err != nil {
+		t.Fatalf("wait for shutdown: %v", err)
 	}
 }

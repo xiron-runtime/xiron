@@ -648,6 +648,14 @@ func (i *Instance) pollTimers(ctx context.Context) {
 }
 
 func (i *Instance) fail(err error) {
+	// Transaction-level fencing failures invalidate the manager's ownership
+	// epoch, not merely this instance. Centralize propagation here so errors
+	// surfaced by the scheduler, engine, event writer, wait lifecycle, and
+	// execution snapshot persister all trigger the same manager-wide shutdown.
+	if errors.Is(err, storage.ErrOwnerConflict) && i.onOwnerConflict != nil {
+		i.onOwnerConflict(err)
+	}
+
 	// A runtime component failure invalidates the whole instance. Serialize the
 	// transition with execution admission so no durable mutation can begin after
 	// the failed state is published.

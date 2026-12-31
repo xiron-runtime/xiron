@@ -638,9 +638,7 @@ func (i *Instance) Stop() error {
 	//
 	// The wait is bounded: the engine gives each detached task at most
 	// detachedDrainTimeout, so this cannot hang shutdown.
-	if i.bus != nil {
-		i.wg.Wait()
-	}
+	i.wg.Wait()
 
 	sweepCtx, cancelSweep := context.WithTimeout(context.Background(), sweepPersistenceTimeout)
 	defer cancelSweep()

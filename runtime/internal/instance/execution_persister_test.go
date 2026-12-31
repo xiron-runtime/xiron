@@ -56,7 +56,6 @@ func TestRetryPersistenceStopsOnContextCancellation(t *testing.T) {
 	}
 }
 
-
 func TestRetryPersistenceDoesNotRetryOwnerConflict(t *testing.T) {
 	var attempts atomic.Int32
 	err := retryPersistence(context.Background(), func() error {

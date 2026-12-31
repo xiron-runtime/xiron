@@ -12,8 +12,8 @@ import (
 
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	executionmodel "github.com/xiron-runtime/xiron/runtime/internal/execution"
-	"github.com/xiron-runtime/xiron/runtime/internal/types"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
+	"github.com/xiron-runtime/xiron/runtime/internal/types"
 	core "github.com/xiron-runtime/xiron/shared/types/core"
 )
 

@@ -893,13 +893,12 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Ownership may have changed while the immutable assembly was loading.
-	// Recheck under the instance-map lock before starting another runtime.
-	if err := m.enforceOwner(); err != nil {
-		return nil, false, err
-	}
+	// Ownership may have been revoked while the immutable assembly was
+	// loading. Do not start a runtime if the heartbeat has already published
+	// that loss; the fenced metadata write remains the final race-safe guard.
 	lease = m.ownerLeaseSnapshot()
-	if lease == nil {
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
+		m.mu.Unlock()
 		return nil, false, storage.ErrOwnerConflict
 	}
 

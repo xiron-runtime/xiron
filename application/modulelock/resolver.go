@@ -302,7 +302,10 @@ func (r *Resolver) search(
 			return nil, fmt.Errorf("%w: %s has %d candidates; maximum is %d", ErrResolutionLimit, nextID, len(candidates), maxResolverCandidates)
 		}
 		candidateBudget, ok := ctx.Value(resolverCandidateBudgetKey{}).(*resolverCandidateBudget)
-		if !ok || candidateBudget == nil || !candidateBudget.consume(len(candidates)) {
+		if !ok || candidateBudget == nil {
+			return nil, fmt.Errorf("%w: aggregate candidate budget is unavailable", ErrResolutionLimit)
+		}
+		if !candidateBudget.consume(len(candidates)) {
 			return nil, fmt.Errorf("%w: aggregate candidate count exceeds %d", ErrResolutionLimit, candidateBudget.limit)
 		}
 		metadataBytes := candidateMetadataSize(candidates, candidateBudget.metadataLimit)

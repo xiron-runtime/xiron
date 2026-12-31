@@ -28,6 +28,11 @@ func (m *Manager) InstanceForExecution(ctx context.Context, executionID core.ID)
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, fmt.Errorf("%w: %s", ErrExecutionNotFound, executionID)
 		}
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			// A read path can still surface a backend's fenced-owner failure.
+			// Treat it as manager-wide epoch loss, not an isolated lookup error.
+			m.setOwnerLease(nil)
+		}
 		return nil, fmt.Errorf("load execution %s: %w", executionID, err)
 	}
 	m.mu.RLock()

@@ -21,7 +21,7 @@ const (
 	maxLocalManifest               = 4 << 20
 	maxLocalArchive                = 2 << 30
 	maxLocalReleases               = maxResolverCandidates
-	maxLocalRegistryArchiveBytes   int64 = 1 << 30
+	maxLocalRegistryArchiveBytes int64 = 1 << 30
 )
 
 func localArchiveFile(moduleName string) string {

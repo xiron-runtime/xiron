@@ -392,3 +392,44 @@ func TestManagerHeartbeatMakesPreemptedDaemonReadOnly(t *testing.T) {
 		t.Fatal("ownership loss was not published to the manager callback")
 	}
 }
+
+
+func TestFailureCallbackDoesNotRecreateRemovedInstanceMetadata(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_removed_failure", Version: "1.0.0", Hash: "removed_failure_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_removed_failure")
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityHistory))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	if !created {
+		t.Fatal("expected a newly created instance")
+	}
+	defer func() { _ = inst.Stop() }()
+
+	// Model the removal window: the instance has reached its failed terminal
+	// state, but its manager entry has already been detached.
+	inst.mu.Lock()
+	inst.status = StatusFailed
+	inst.mu.Unlock()
+	manager.mu.Lock()
+	delete(manager.instancesByID, inst.ID)
+	delete(manager.instancesByKey, inst.Key)
+	manager.mu.Unlock()
+
+	if err := manager.persistFailedInstance(inst); err != nil {
+		t.Fatalf("persist failure callback for removed instance: %v", err)
+	}
+	rec, err := manager.metadata.Get(ctx, inst.ID)
+	if err != nil {
+		t.Fatalf("reload metadata: %v", err)
+	}
+	if rec.Status != StatusRunning {
+		t.Fatalf("removed instance metadata status = %s, want unchanged running state", rec.Status)
+	}
+}

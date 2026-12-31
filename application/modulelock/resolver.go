@@ -26,8 +26,6 @@ const (
 	maxResolverArchiveBytes int64 = 1 << 30
 )
 
-// CandidateProvider returns immutable release metadata for one Module ID.
-// Implementations may use a Registry or a verified local catalog.
 type resolverCandidateBudgetKey struct{}
 
 type resolverCandidateBudget struct {

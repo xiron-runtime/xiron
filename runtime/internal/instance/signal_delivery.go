@@ -42,7 +42,12 @@ func (i *Instance) DeliverSignal(ctx context.Context, req SignalDeliveryRequest)
 		return nil, storage.ErrOwnerConflict
 	}
 	i.admissionMu.RLock()
-	defer i.admissionMu.RUnlock()
+	admissionLocked := true
+	defer func() {
+		if admissionLocked {
+			i.admissionMu.RUnlock()
+		}
+	}()
 	status := i.Status()
 	if status == StatusStopping || status == StatusStopped || status == StatusFailed {
 		return nil, fmt.Errorf("instance %s is not running", i.ID)
@@ -55,6 +60,11 @@ func (i *Instance) DeliverSignal(ctx context.Context, req SignalDeliveryRequest)
 		return nil, fmt.Errorf("%w: %s", ErrExecutionNotFound, req.ExecutionID)
 	}
 	if err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
+			i.fail(err)
+		}
 		return nil, fmt.Errorf("load execution %s: %w", req.ExecutionID, err)
 	}
 	if exec.InstanceID != shared.ID(i.ID) {
@@ -72,6 +82,11 @@ func (i *Instance) DeliverSignal(ctx context.Context, req SignalDeliveryRequest)
 		Payload:        req.Payload,
 	})
 	if err != nil {
+		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
+			i.fail(err)
+		}
 		return nil, err
 	}
 	return &SignalDeliveryResult{DeliveryID: req.DeliveryID, Replay: result.Replay}, nil

@@ -393,7 +393,6 @@ func TestManagerHeartbeatMakesPreemptedDaemonReadOnly(t *testing.T) {
 	}
 }
 
-
 func TestFailureCallbackDoesNotRecreateRemovedInstanceMetadata(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

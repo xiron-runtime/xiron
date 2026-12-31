@@ -178,9 +178,11 @@ type Instance struct {
 	Key       protocol.InstanceKey
 	Blueprint *types.ExecutionBlueprint
 
-	mu     sync.RWMutex
-	wg     sync.WaitGroup
-	status Status
+	mu       sync.RWMutex
+	wg       sync.WaitGroup
+	status   Status
+	stopDone chan struct{}
+	stopErr  error
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -508,9 +510,6 @@ func (i *Instance) Start() error {
 		return fmt.Errorf("instance %s has no runtime; it was restored from metadata", i.ID)
 	}
 
-	i.status = StatusRunning
-	i.mu.Unlock()
-
 	durable := i.durability == DurabilityDurable
 	routines := 4
 	if i.execPersister != nil {
@@ -521,7 +520,11 @@ func (i *Instance) Start() error {
 		// itself, and Stop awaits both before closing the bus.
 		routines += 2
 	}
+	// Add while holding mu: Stop takes the same lock before waiting, so it
+	// cannot observe a running instance and begin Wait before this Add.
 	i.wg.Add(routines)
+	i.status = StatusRunning
+	i.mu.Unlock()
 
 	go func() {
 		defer i.wg.Done()
@@ -622,10 +625,21 @@ func (i *Instance) Stop() error {
 	}
 	i.mu.Lock()
 	if i.status == StatusStopped {
+		err := i.stopErr
 		i.mu.Unlock()
-		return nil
+		return err
+	}
+	if i.status == StatusStopping {
+		done := i.stopDone
+		i.mu.Unlock()
+		<-done
+		i.mu.RLock()
+		err := i.stopErr
+		i.mu.RUnlock()
+		return err
 	}
 	i.status = StatusStopping
+	i.stopDone = make(chan struct{})
 	i.mu.Unlock()
 
 	i.cancel()
@@ -662,7 +676,9 @@ func (i *Instance) Stop() error {
 	}
 
 	i.mu.Lock()
+	i.stopErr = sweepErr
 	i.status = StatusStopped
+	close(i.stopDone)
 	i.mu.Unlock()
 	return sweepErr
 }

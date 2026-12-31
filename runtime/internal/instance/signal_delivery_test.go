@@ -3,6 +3,7 @@ package instance
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
@@ -73,7 +74,7 @@ func TestInstanceDeliverSignalRejectsStoppedInstance(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "is not running") {
 		t.Fatalf("DeliverSignal after Stop error = %v, want stopped-instance rejection", err)
 	}
-	if _, err := store.GetSignalDelivery(context.Background(), exec.ID, "del_after_stop"); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := execution.NewExecutionStore(store).GetSignalDelivery(context.Background(), exec.ID, "del_after_stop"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("stopped instance persisted signal delivery: %v", err)
 	}
 }

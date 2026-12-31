@@ -13,7 +13,7 @@ import (
 var ErrRegistryNotFound = errors.New("Module not found in registry")
 
 const (
-	maxRegistrySources = 64
+	maxRegistrySources                      = 64
 	maxRegistryCandidateMetadataBytes int64 = 16 << 20
 )
 

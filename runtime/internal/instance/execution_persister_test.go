@@ -69,3 +69,18 @@ func TestRetryPersistenceDoesNotRetryOwnerConflict(t *testing.T) {
 		t.Fatalf("attempt count = %d, want 1 for permanent ownership loss", got)
 	}
 }
+
+
+func TestRetryPersistenceStopsOnUnsupportedFencedRepository(t *testing.T) {
+	var attempts atomic.Int32
+	err := retryPersistence(context.Background(), func() error {
+		attempts.Add(1)
+		return ErrExecutionPersistenceUnsupported
+	})
+	if !errors.Is(err, ErrExecutionPersistenceUnsupported) {
+		t.Fatalf("retry error = %v, want unsupported fenced persistence", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempt count = %d, want 1 for unsupported repository", got)
+	}
+}

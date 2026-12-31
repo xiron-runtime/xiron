@@ -40,6 +40,8 @@ var stateChangingEventTypes = []event.Type{
 // in-memory execution by saving it whenever a state-changing event is
 // observed. It is the only writer of execution snapshots beyond the initial
 // Add; the scheduler and engine remain persistence free.
+var ErrExecutionPersistenceUnsupported = errors.New("execution repository does not support fenced persistence")
+
 type executionPersister struct {
 	store         contracts.ExecutionRepository
 	ownerID       string
@@ -116,7 +118,7 @@ func (p *executionPersister) persistUntilCommitted(ctx context.Context, executio
 				SaveTransition(context.Context, *executionmodel.Execution, []*executionmodel.DispatchIntent, string, uint64) error
 			})
 			if !ok {
-				return fmt.Errorf("execution repository does not support fenced transitions")
+				return ErrExecutionPersistenceUnsupported
 			}
 			return fenced.SaveTransition(ctx, execution, nil, p.ownerID, p.leaseRevision)
 		}
@@ -142,7 +144,7 @@ func retryPersistence(ctx context.Context, persist func() error) error {
 			lastErr = err
 			// These errors are deterministic for the current operation or
 			// ownership epoch. Repeating the same write cannot make progress.
-			if errors.Is(err, storage.ErrOwnerConflict) || errors.Is(err, event.ErrInvalidEvent) {
+			if errors.Is(err, storage.ErrOwnerConflict) || errors.Is(err, event.ErrInvalidEvent) || errors.Is(err, ErrExecutionPersistenceUnsupported) {
 				return err
 			}
 		}

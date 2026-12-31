@@ -178,6 +178,13 @@ func newLocalManifestBudget(limit int64) *localManifestBudget {
 	return &localManifestBudget{remaining: limit}
 }
 
+func (b *localManifestBudget) remainingBytes() int64 {
+	if b == nil { return 0 }
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.remaining
+}
+
 func (b *localManifestBudget) consume(bytes int64) bool {
 	if b == nil || bytes < 0 { return false }
 	b.mu.Lock()
@@ -296,7 +303,18 @@ func (r *LocalRegistry) candidatesWithSharedBudgets(ctx context.Context, id stri
 		if err != nil {
 			return nil, err
 		}
-		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, maxLocalManifest)
+		manifestRemaining := manifestBudget.remainingBytes()
+		if manifestRemaining <= 0 {
+			_ = releaseRoot.Close()
+			return nil, fmt.Errorf("%w: local Module %s aggregate manifest metadata budget exhausted", ErrResolutionLimit, id)
+		}
+		manifestInfo, manifestStatErr := releaseRoot.Lstat(LocalManifestFile)
+		if manifestStatErr == nil && manifestInfo.Mode().IsRegular() && manifestInfo.Size() > manifestRemaining {
+			_ = releaseRoot.Close()
+			return nil, fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
+		}
+		manifestLimit := min(maxLocalManifest, manifestRemaining)
+		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, manifestLimit)
 		if err == nil && !manifestBudget.consume(int64(len(manifestBytes))) {
 			err = fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
 		}

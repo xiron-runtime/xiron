@@ -21,7 +21,7 @@ const (
 	maxResolverCandidates                   = 1024
 	maxResolverTotalCandidates              = 16384
 	maxResolverCandidateMetadataBytes int64 = 64 << 20
-	maxResolverRootRequirementBytes int64 = 4 << 20
+	maxResolverRootRequirementBytes   int64 = 4 << 20
 	maxResolverDependencies                 = 1024
 	maxResolverSearchStates                 = 100000
 	maxResolverRequirements                 = maxLockDependencyEdges

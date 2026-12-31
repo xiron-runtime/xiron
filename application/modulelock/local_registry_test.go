@@ -428,9 +428,13 @@ func TestLocalRegistryRejectsManifestLargerThanRemainingAggregateBudget(t *testi
 	dir := writeLocalModule(t, root, "@acme/app", "1.0.0")
 	manifestPath := filepath.Join(dir, LocalManifestFile)
 	info, err := os.Stat(manifestPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	registry, err := NewLocalRegistry("workspace", root)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.WithValue(context.Background(), localManifestBudgetKey{}, newLocalManifestBudget(info.Size()-1))
 	if _, err := registry.Candidates(ctx, "@acme/app"); !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)

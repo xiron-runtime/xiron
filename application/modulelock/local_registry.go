@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	LocalManifestFile                  = "xiron.module.json"
-	LocalArchiveSuffix                 = ".xiron-module.tar.gz"
-	maxLocalManifest                   = 4 << 20
-	maxLocalArchive                    = 2 << 30
-	maxLocalReleases                   = maxResolverCandidates
-	maxLocalRegistryArchiveBytes int64 = 1 << 30
+	LocalManifestFile                   = "xiron.module.json"
+	LocalArchiveSuffix                  = ".xiron-module.tar.gz"
+	maxLocalManifest                    = 4 << 20
+	maxLocalArchive                     = 2 << 30
+	maxLocalReleases                    = maxResolverCandidates
+	maxLocalRegistryArchiveBytes  int64 = 1 << 30
 	maxLocalRegistryManifestBytes int64 = 64 << 20
 )
 
@@ -170,7 +170,7 @@ type localArchiveBudgetKey struct{}
 type localManifestBudgetKey struct{}
 
 type localManifestBudget struct {
-	mu sync.Mutex
+	mu        sync.Mutex
 	remaining int64
 }
 
@@ -315,15 +315,21 @@ func (r *LocalRegistry) candidatesWithSharedBudgets(ctx context.Context, id stri
 			return nil, fmt.Errorf("%w: local Module %s aggregate manifest metadata budget exhausted", ErrResolutionLimit, id)
 		}
 		manifestInfo, manifestStatErr := releaseRoot.Lstat(LocalManifestFile)
-		if manifestStatErr == nil && manifestInfo.Mode().IsRegular() && manifestInfo.Size() > manifestRemaining {
-			_ = releaseRoot.Close()
-			return nil, fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
-		}
 		manifestLimit := min(maxLocalManifest, manifestRemaining)
-		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, manifestLimit)
-		if err == nil && !manifestBudget.consume(int64(len(manifestBytes))) {
-			err = fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
+		if manifestStatErr == nil && manifestInfo.Mode().IsRegular() {
+			// Reserve the observed file size before reading. This keeps concurrent
+			// registry queries from each allocating against the same remaining budget.
+			manifestLimit = manifestInfo.Size()
+			if manifestLimit > maxLocalManifest {
+				_ = releaseRoot.Close()
+				return nil, fmt.Errorf("%w: local Module %s manifest exceeds %d bytes", ErrResolutionLimit, id, maxLocalManifest)
+			}
+			if !manifestBudget.consume(manifestLimit) {
+				_ = releaseRoot.Close()
+				return nil, fmt.Errorf("%w: local Module %s aggregate manifest metadata exceeds %d bytes", ErrResolutionLimit, id, maxLocalRegistryManifestBytes)
+			}
 		}
+		manifestBytes, err := readBoundedRegularFileFromRoot(releaseRoot, LocalManifestFile, manifestLimit)
 		if err != nil {
 			_ = releaseRoot.Close()
 			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)

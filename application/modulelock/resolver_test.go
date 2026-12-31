@@ -282,7 +282,7 @@ func TestResolverBoundsAggregateCandidateSetsAcrossModules(t *testing.T) {
 
 func TestResolverBoundsAggregateCandidateMetadata(t *testing.T) {
 	catalog := candidateCatalog{
-		"@acme/a": {candidate("1.0.0", "1.0.0", "a", map[string]string{"@acme/dep": "1.0.0"})},
+		"@acme/a":   {candidate("1.0.0", "1.0.0", "a", map[string]string{"@acme/dep": "1.0.0"})},
 		"@acme/dep": {candidate("1.0.0", "1.0.0", "dep", map[string]string{})},
 	}
 	_, err := (&Resolver{Provider: catalog}).resolveWithResourceBudgets(context.Background(), map[string]Requirement{

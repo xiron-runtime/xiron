@@ -136,8 +136,9 @@ func (c *recordingClaimer) snapshot() ([]claimCall, []releaseCall, []string, int
 type staticLookup struct {
 	mu         sync.Mutex
 	executions map[core.ID]*executionmodel.Execution
-	err        error
-	failFor    core.ID
+	err              error
+	failFor          core.ID
+	ownerConflictFor core.ID
 	onGet      func(context.Context, core.ID)
 }
 
@@ -155,6 +156,9 @@ func (l *staticLookup) Get(ctx context.Context, executionID core.ID) (*execution
 	defer l.mu.Unlock()
 	if l.err != nil {
 		return nil, l.err
+	}
+	if l.ownerConflictFor != "" && executionID == l.ownerConflictFor {
+		return nil, storage.ErrOwnerConflict
 	}
 	if l.failFor != "" && executionID == l.failFor {
 		return nil, errors.New("injected lookup failure")
@@ -466,6 +470,30 @@ func TestReconcileStopsOnOwnershipConflictDuringExecutionLookup(t *testing.T) {
 	events, _ := bus.snapshot()
 	if len(events) != 0 {
 		t.Fatalf("published %d events after ownership conflict", len(events))
+	}
+}
+
+func TestReconcileStopsCleanupAfterOwnershipConflict(t *testing.T) {
+	r, claimer, lookup, bus, firstIntent, _ := testFixture(t, "inst_cleanup_owner_lost")
+	secondExec := testExecution(t, "inst_cleanup_owner_lost", map[string]any{"second": true})
+	secondIntent := executionmodel.NewDispatchIntent(secondExec.ID, "cap_second", secondExec.AttemptID)
+	claimer.ready = append(claimer.ready, secondIntent)
+	lookup.executions[secondExec.ID] = secondExec
+	foreign := testExecution(t, "inst_foreign_cleanup", map[string]any{"foreign": true})
+	lookup.executions[firstIntent.ExecutionID] = foreign
+	lookup.ownerConflictFor = secondExec.ID
+
+	err := r.Reconcile(context.Background())
+	if !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("Reconcile error = %v, want storage.ErrOwnerConflict", err)
+	}
+	_, releases, operations, _ := claimer.snapshot()
+	if len(releases) != 0 || len(operations) != 1 || operations[0] != "claim" {
+		t.Fatalf("cleanup continued after ownership loss: releases=%d operations=%v", len(releases), operations)
+	}
+	events, _ := bus.snapshot()
+	if len(events) != 0 {
+		t.Fatalf("published %d events after cleanup ownership loss", len(events))
 	}
 }
 

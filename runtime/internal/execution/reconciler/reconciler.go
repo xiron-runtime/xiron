@@ -180,7 +180,6 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	releaseOutstanding := func(parent context.Context, protected *executionmodel.DispatchIntent) error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
-		var ownershipErr error
 		// Iterate a snapshot because successful releases remove entries from the
 		// outstanding slice.
 		for _, candidate := range append([]*executionmodel.DispatchIntent(nil), outstanding...) {
@@ -197,6 +196,9 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			// Cleanup must fail closed. A failed or empty ownership lookup is
 			// not evidence that this instance owns the claim; releasing it could
 			// mutate another instance's durable dispatch intent.
+			if errors.Is(lookupErr, storage.ErrOwnerConflict) {
+				return fmt.Errorf("verify outstanding dispatch claim ownership: %w", lookupErr)
+			}
 			if lookupErr != nil || exec == nil {
 				r.cfg.Logger.Warn("retain dispatch claim because ownership could not be verified",
 					slog.String("instance", string(r.cfg.InstanceID)),
@@ -216,13 +218,13 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 					slog.String("execution_id", string(candidate.ExecutionID)),
 					slog.String("error", releaseErr.Error()))
 				if errors.Is(releaseErr, storage.ErrOwnerConflict) {
-					ownershipErr = errors.Join(ownershipErr, releaseErr)
+					return fmt.Errorf("release outstanding dispatch claim lost execution ownership: %w", releaseErr)
 				}
 				continue
 			}
 			removeOutstanding(candidate)
 		}
-		return ownershipErr
+		return nil
 	}
 
 	for _, intent := range intents {

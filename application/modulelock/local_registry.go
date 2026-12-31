@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	LocalManifestFile  = "xiron.module.json"
-	LocalArchiveSuffix = ".xiron-module.tar.gz"
-	maxLocalManifest   = 4 << 20
-	maxLocalArchive    = 2 << 30
-	maxLocalReleases   = maxResolverCandidates
-	maxLocalRegistryArchiveBytes int64 = 1 << 30
+	LocalManifestFile              = "xiron.module.json"
+	LocalArchiveSuffix             = ".xiron-module.tar.gz"
+	maxLocalManifest               = 4 << 20
+	maxLocalArchive                = 2 << 30
+	maxLocalReleases               = maxResolverCandidates
+	maxLocalRegistryArchiveBytes   int64 = 1 << 30
 )
 
 func localArchiveFile(moduleName string) string {
@@ -169,7 +169,9 @@ func (r *LocalRegistry) Candidates(ctx context.Context, id string) ([]Candidate,
 }
 
 func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id string, archiveBudget int64) ([]Candidate, error) {
-	if archiveBudget <= 0 { return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit) }
+	if archiveBudget <= 0 {
+		return nil, fmt.Errorf("%w: local Module archive budget must be positive", ErrResolutionLimit)
+	}
 	if ctx == nil {
 		return nil, errors.New("local Module registry context is nil")
 	}
@@ -232,7 +234,10 @@ func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id stri
 			return nil, fmt.Errorf("read local Module %s@%s manifest: %w", id, version, err)
 		}
 		remaining := archiveBudget - archiveBytes
-		if remaining <= 0 { _ = releaseRoot.Close(); return nil, fmt.Errorf("%w: local Module %s archive verification exceeded %d aggregate bytes", ErrResolutionLimit, id, archiveBudget) }
+		if remaining <= 0 {
+			_ = releaseRoot.Close()
+			return nil, fmt.Errorf("%w: local Module %s archive verification exceeded %d aggregate bytes", ErrResolutionLimit, id, archiveBudget)
+		}
 		archiveDigest, bytesRead, digestErr := digestBoundedRegularFileFromRootWithBudget(ctx, releaseRoot, localArchiveFile(name), min(maxLocalArchive, remaining))
 		archiveBytes += bytesRead
 		closeErr := releaseRoot.Close()
@@ -372,18 +377,32 @@ func digestBoundedRegularFileFromRoot(ctx context.Context, root *os.Root, name s
 
 func digestBoundedRegularFileFromRootWithBudget(ctx context.Context, root *os.Root, name string, limit int64) (string, int64, error) {
 	info, err := root.Lstat(name)
-	if err != nil { return "", 0, err }
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit { return "", 0, errors.New("archive is not a bounded regular file") }
+	if err != nil {
+		return "", 0, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
+		return "", 0, errors.New("archive is not a bounded regular file")
+	}
 	file, err := root.Open(name)
-	if err != nil { return "", 0, err }
+	if err != nil {
+		return "", 0, err
+	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil { return "", 0, err }
-	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) { return "", 0, errors.New("archive changed while opening") }
+	if err != nil {
+		return "", 0, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "", 0, errors.New("archive changed while opening")
+	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, &contextReader{ctx: ctx, reader: io.LimitReader(file, limit+1)})
-	if err != nil { return "", n, err }
-	if n > limit { return "", n, fmt.Errorf("archive exceeds %d bytes", limit) }
+	if err != nil {
+		return "", n, err
+	}
+	if n > limit {
+		return "", n, fmt.Errorf("archive exceeds %d bytes", limit)
+	}
 	return hex.EncodeToString(hash.Sum(nil)), n, nil
 }
 

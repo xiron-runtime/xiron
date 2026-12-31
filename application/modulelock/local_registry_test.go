@@ -361,8 +361,11 @@ func TestLocalRegistryBoundsAggregateArchiveVerification(t *testing.T) {
 	writeLocalModule(t, root, "@acme/app", "1.0.0")
 	writeLocalModule(t, root, "@acme/app", "1.1.0")
 	registry, err := NewLocalRegistry("workspace", root)
-	if err != nil { t.Fatal(err) }
-	if _, err := registry.candidatesWithArchiveBudget(context.Background(), "@acme/app", int64(len("immutable module archive 1.0.0")) ); !errors.Is(err, ErrResolutionLimit) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(len("immutable module archive 1.0.0"))
+	if _, err := registry.candidatesWithArchiveBudget(context.Background(), "@acme/app", budget); !errors.Is(err, ErrResolutionLimit) {
 		t.Fatalf("Candidates error = %v, want ErrResolutionLimit", err)
 	}
 }

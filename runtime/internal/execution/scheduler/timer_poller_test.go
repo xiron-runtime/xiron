@@ -650,6 +650,23 @@ func TestPollDueTimersAbortsSafelyOnLeaseLoss(t *testing.T) {
 		}
 	})
 
+	t.Run("fenced commit reports runtime owner conflict without cleanup write", func(t *testing.T) {
+		h := newWaitHarness(t)
+		sched := h.scheduler(t)
+		due := time.Now().UTC().Add(-time.Minute)
+		enterDueWait(t, h, sched, executionmodel.WaitTypeTimer, "", due)
+		fault := &commitFaultStore{ExecutionStore: h.store, err: storage.ErrOwnerConflict}
+		sched.waitStore = fault
+
+		_, err := sched.PollDueTimers(h.ctx, h.exec.InstanceID)
+		if !errors.Is(err, storage.ErrOwnerConflict) {
+			t.Fatalf("PollDueTimers error = %v, want owner conflict", err)
+		}
+		if fault.releaseCalls != 0 {
+			t.Fatalf("released timer claim %d times after owner conflict, want no further writes", fault.releaseCalls)
+		}
+	})
+
 	t.Run("fenced commit reports lease loss", func(t *testing.T) {
 		h := newWaitHarness(t)
 		sched := h.scheduler(t)

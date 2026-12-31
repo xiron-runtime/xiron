@@ -132,6 +132,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 					return nil
 				}
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					return fmt.Errorf("dispatch reconciliation lost execution ownership: %w", err)
+				}
 				r.cfg.Logger.Warn("reconcile dispatch intents",
 					slog.String("instance", string(r.cfg.InstanceID)),
 					slog.String("error", err.Error()))

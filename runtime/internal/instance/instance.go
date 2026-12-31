@@ -576,8 +576,9 @@ func (i *Instance) Start() error {
 		}()
 		go func() {
 			defer i.wg.Done()
-			// Run logs tick failures itself and returns only on cancellation.
-			_ = i.dispatchReconciler.Run(i.ctx)
+			if err := i.dispatchReconciler.Run(i.ctx); err != nil {
+				i.fail(err)
+			}
 		}()
 	}
 
@@ -612,6 +613,10 @@ func (i *Instance) pollTimers(ctx context.Context) {
 				return
 			}
 			if _, err := i.scheduler.PollDueTimers(ctx, shared.ID(i.ID)); err != nil {
+				if errors.Is(err, storage.ErrOwnerConflict) {
+					i.fail(fmt.Errorf("timer polling lost execution ownership: %w", err))
+					return
+				}
 				slog.Warn("poll due wait timers",
 					slog.String("instance", i.ID), slog.String("error", err.Error()))
 			}

@@ -19,6 +19,7 @@ var (
 const (
 	maxResolverModules            = maxLockModules
 	maxResolverCandidates         = 1024
+	maxResolverTotalCandidates    = 16384
 	maxResolverDependencies       = 1024
 	maxResolverSearchStates       = 100000
 	maxResolverRequirements       = maxLockDependencyEdges
@@ -27,6 +28,25 @@ const (
 
 // CandidateProvider returns immutable release metadata for one Module ID.
 // Implementations may use a Registry or a verified local catalog.
+type resolverCandidateBudgetKey struct{}
+
+type resolverCandidateBudget struct {
+	remaining int
+}
+
+func newResolverCandidateBudget(limit int) *resolverCandidateBudget {
+	return &resolverCandidateBudget{remaining: limit}
+}
+
+func (b *resolverCandidateBudget) consume(count int) bool {
+	if b == nil || count < 0 || count > b.remaining {
+		return false
+	}
+	b.remaining -= count
+	return true
+}
+
+// CandidateProvider interface for candidate source aggregation.
 type CandidateProvider interface {
 	Candidates(ctx context.Context, id string) ([]Candidate, error)
 }
@@ -61,6 +81,10 @@ func (r *Resolver) Resolve(ctx context.Context, roots map[string]Requirement, pr
 }
 
 func (r *Resolver) resolveWithArchiveBudget(ctx context.Context, roots map[string]Requirement, project *Project, archiveLimit int64) (Lock, error) {
+	return r.resolveWithBudgets(ctx, roots, project, archiveLimit, maxResolverTotalCandidates)
+}
+
+func (r *Resolver) resolveWithBudgets(ctx context.Context, roots map[string]Requirement, project *Project, archiveLimit int64, candidateLimit int) (Lock, error) {
 	if ctx == nil {
 		return Lock{}, errors.New("Module resolution context is nil")
 	}
@@ -73,10 +97,11 @@ func (r *Resolver) resolveWithArchiveBudget(ctx context.Context, roots map[strin
 	if len(roots) > maxResolverModules {
 		return Lock{}, fmt.Errorf("%w: root Module count %d exceeds %d", ErrResolutionLimit, len(roots), maxResolverModules)
 	}
-	if archiveLimit <= 0 {
+	if archiveLimit <= 0 || candidateLimit <= 0 {
 		return Lock{}, fmt.Errorf("%w: archive verification budget must be positive", ErrResolutionLimit)
 	}
 	ctx = context.WithValue(ctx, localArchiveBudgetKey{}, newLocalArchiveBudget(archiveLimit))
+	ctx = context.WithValue(ctx, resolverCandidateBudgetKey{}, newResolverCandidateBudget(candidateLimit))
 	constraints := make(map[string][]Requirement, len(roots))
 	ids := make([]string, 0, len(roots))
 	for id, requirement := range roots {
@@ -195,6 +220,10 @@ func (r *Resolver) search(
 		}
 		if len(candidates) > maxResolverCandidates {
 			return nil, fmt.Errorf("%w: %s has %d candidates; maximum is %d", ErrResolutionLimit, nextID, len(candidates), maxResolverCandidates)
+		}
+		candidateBudget, ok := ctx.Value(resolverCandidateBudgetKey{}).(*resolverCandidateBudget)
+		if !ok || candidateBudget == nil || !candidateBudget.consume(len(candidates)) {
+			return nil, fmt.Errorf("%w: aggregate candidate count exceeds %d", ErrResolutionLimit, maxResolverTotalCandidates)
 		}
 		candidates, err = normalizeCandidates(nextID, candidates)
 		if err != nil {

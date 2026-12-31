@@ -878,9 +878,6 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 	}
 	i.admissionMu.RLock()
 	defer i.admissionMu.RUnlock()
-	if i.Status() != StatusRunning {
-		return fmt.Errorf("instance %s is not running", i.ID)
-	}
 	exec, err := i.store.Get(ctx, executionID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return fmt.Errorf("%w: %s", ErrExecutionNotFound, executionID)
@@ -888,8 +885,14 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 	if err != nil {
 		return fmt.Errorf("load execution %s: %w", executionID, err)
 	}
+	// Terminal state is authoritative even when the instance is stopped or
+	// restored without a running scheduler. Report the execution outcome before
+	// applying the runtime-admission check used for an actual cancellation.
 	if exec.IsTerminal() {
 		return fmt.Errorf("%w: %s is %s", ErrExecutionNotCancellable, executionID, exec.Status())
+	}
+	if i.Status() != StatusRunning {
+		return fmt.Errorf("instance %s is not running", i.ID)
 	}
 
 	if i.scheduler == nil {

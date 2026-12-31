@@ -786,7 +786,12 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 		return nil, storage.ErrOwnerConflict
 	}
 	i.admissionMu.RLock()
-	defer i.admissionMu.RUnlock()
+	admissionLocked := true
+	defer func() {
+		if admissionLocked {
+			i.admissionMu.RUnlock()
+		}
+	}()
 	if i.Status() != StatusRunning {
 		return nil, fmt.Errorf("instance %s is not running", i.ID)
 	}
@@ -824,6 +829,8 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 	}
 	if addErr != nil {
 		if errors.Is(addErr, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
 			i.fail(fmt.Errorf("execution admission lost instance ownership: %w", addErr))
 		}
 		return nil, addErr
@@ -844,6 +851,8 @@ func (i *Instance) Execute(ctx context.Context, input map[string]any) (*executio
 		// scheduler. Fail the instance so Stop drains the runtime and terminalizes
 		// that abandoned execution through the normal fenced shutdown sweep.
 		publishErr := fmt.Errorf("publish execution start: %w", err)
+		i.admissionMu.RUnlock()
+		admissionLocked = false
 		i.fail(publishErr)
 		return nil, publishErr
 	}
@@ -867,7 +876,12 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 		return storage.ErrOwnerConflict
 	}
 	i.admissionMu.RLock()
-	defer i.admissionMu.RUnlock()
+	admissionLocked := true
+	defer func() {
+		if admissionLocked {
+			i.admissionMu.RUnlock()
+		}
+	}()
 	status := i.Status()
 	if status == StatusStopping || status == StatusStopped || status == StatusFailed {
 		return fmt.Errorf("instance %s is not running", i.ID)
@@ -913,6 +927,8 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 	}
 	if adoptErr != nil {
 		if errors.Is(adoptErr, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
 			i.fail(fmt.Errorf("execution recovery lost instance ownership: %w", adoptErr))
 		}
 		return adoptErr
@@ -925,6 +941,8 @@ func (i *Instance) RecoverExecution(ctx context.Context, exec *execution.Executi
 	}
 	if err := i.scheduler.RecoverExecution(ctx, exec); err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
 			i.fail(fmt.Errorf("execution recovery lost instance ownership: %w", err))
 		}
 		return err
@@ -954,7 +972,12 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 		return storage.ErrOwnerConflict
 	}
 	i.admissionMu.RLock()
-	defer i.admissionMu.RUnlock()
+	admissionLocked := true
+	defer func() {
+		if admissionLocked {
+			i.admissionMu.RUnlock()
+		}
+	}()
 	exec, err := i.store.Get(ctx, executionID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return fmt.Errorf("%w: %s", ErrExecutionNotFound, executionID)
@@ -991,6 +1014,8 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 		}
 		if persistErr != nil {
 			if errors.Is(persistErr, storage.ErrOwnerConflict) {
+				i.admissionMu.RUnlock()
+				admissionLocked = false
 				i.fail(fmt.Errorf("execution cancellation lost instance ownership: %w", persistErr))
 			}
 			return fmt.Errorf("persist cancelled execution %s: %w", executionID, persistErr)
@@ -1001,6 +1026,8 @@ func (i *Instance) CancelExecution(ctx context.Context, executionID shared.ID, r
 	cancelled, err := i.scheduler.CancelExecution(ctx, executionID, reason)
 	if err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
+			i.admissionMu.RUnlock()
+			admissionLocked = false
 			i.fail(fmt.Errorf("execution cancellation lost instance ownership: %w", err))
 		}
 		return err

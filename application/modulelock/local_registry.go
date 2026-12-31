@@ -242,7 +242,7 @@ func (r *LocalRegistry) candidatesWithArchiveBudget(ctx context.Context, id stri
 		archiveBytes += bytesRead
 		closeErr := releaseRoot.Close()
 		if digestErr != nil {
-			if remaining < maxLocalArchive {
+			if bytesRead > remaining {
 				return nil, fmt.Errorf("%w: local Module %s aggregate archive verification budget of %d bytes exhausted", ErrResolutionLimit, id, archiveBudget)
 			}
 			return nil, fmt.Errorf("digest local Module archive %s@%s: %w", id, version, digestErr)
@@ -380,8 +380,11 @@ func digestBoundedRegularFileFromRootWithBudget(ctx context.Context, root *os.Ro
 	if err != nil {
 		return "", 0, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > limit {
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return "", 0, errors.New("archive is not a bounded regular file")
+	}
+	if info.Size() > limit {
+		return "", info.Size(), fmt.Errorf("archive exceeds %d bytes", limit)
 	}
 	file, err := root.Open(name)
 	if err != nil {

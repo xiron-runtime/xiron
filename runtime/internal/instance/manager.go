@@ -1102,6 +1102,10 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 	canonical := reg.Key
 
 	m.mu.RLock()
+	if m.closing || m.closed {
+		m.mu.RUnlock()
+		return nil, false, ErrManagerClosed
+	}
 	previous, ok := m.instancesByKey[canonical]
 	m.mu.RUnlock()
 	if ok && (previous.Status() == StatusRunning || previous.Status() == StatusStarting) {

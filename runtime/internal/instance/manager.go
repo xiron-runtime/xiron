@@ -970,7 +970,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		execOpt, WithDetachedDrainTimeout(m.detachedDrainTimeout), WithBuiltinPolicy(m.builtinPolicy), WithDurability(m.durability),
 		WithExecutionPolicy(m.executionPolicy),
 		WithOwner(m.ownerID),
-		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance))
+		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance), WithOwnerConflictHandler(func(error) { m.setOwnerLease(nil) }))
 	if err != nil {
 		m.mu.Unlock()
 		return nil, false, err

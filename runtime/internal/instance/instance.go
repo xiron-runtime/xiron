@@ -661,7 +661,7 @@ func (i *Instance) fail(err error) {
 	// the failed state is published.
 	i.admissionMu.Lock()
 	i.mu.Lock()
-	failed := i.status == StatusRunning
+	failed := i.status == StatusRunning || i.status == StatusStarting
 	if failed {
 		i.status = StatusFailed
 		if err != nil {

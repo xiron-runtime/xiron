@@ -92,10 +92,19 @@ func (m *Manager) acquireMutation(ctx context.Context) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.mutationGate:
+	}
+	// A ready gate and a cancelled context may both be selectable. Recheck
+	// after acquisition so cancellation never starts a destructive operation.
+	if err := ctx.Err(); err != nil {
+		m.mutationGate <- struct{}{}
+		return nil, err
 	}
 	m.mu.RLock()
 	closing := m.closing || m.closed
@@ -575,6 +584,9 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	// Serialize concurrent callers, but do not memoize failures: callers may
 	// retry after a transient runtime shutdown or lease-store failure.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.closeMu.Lock()
 	defer m.closeMu.Unlock()
 	select {
@@ -583,6 +595,11 @@ func (m *Manager) Close(ctx context.Context) error {
 	case <-m.mutationGate:
 	}
 	defer func() { m.mutationGate <- struct{}{} }()
+	// As with ordinary mutations, prefer cancellation when it raced with an
+	// immediately available gate; do not publish the shutdown admission fence.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	m.mu.Lock()
 	if m.closed {

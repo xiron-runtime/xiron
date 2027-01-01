@@ -89,6 +89,9 @@ type Manager struct {
 // The channel makes waiting context-aware; callers cannot begin a mutation once
 // shutdown has published its admission fence.
 func (m *Manager) acquireMutation(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -655,11 +658,9 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	if releaseErr == nil {
 		m.setOwnerLease(nil)
-		if releaseErr == nil {
-			m.mu.Lock()
-			m.closed = true
-			m.mu.Unlock()
-		}
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
 	}
 	return errors.Join(errors.Join(closeErrors...), releaseErr)
 }

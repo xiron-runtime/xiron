@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -343,7 +344,20 @@ func (m *Manager) recoverExecutions(ctx context.Context) error {
 		groups[exec.InstanceID] = append(groups[exec.InstanceID], exec)
 	}
 
-	for instanceID, executions := range groups {
+	// Map iteration would otherwise make recovery order depend on runtime
+	// hash seeding. Stable ordering makes partial recovery and its cleanup
+	// reproducible across restarts and test runs.
+	instanceIDs := make([]string, 0, len(groups))
+	for instanceID := range groups {
+		instanceIDs = append(instanceIDs, string(instanceID))
+	}
+	sort.Strings(instanceIDs)
+	for _, rawInstanceID := range instanceIDs {
+		instanceID := core.ID(rawInstanceID)
+		executions := groups[instanceID]
+		sort.Slice(executions, func(i, j int) bool {
+			return string(executions[i].ID) < string(executions[j].ID)
+		})
 		rec, err := m.metadata.Get(ctx, string(instanceID))
 		if errors.Is(err, storage.ErrNotFound) {
 			// The execution carries the immutable artifact reference itself, so

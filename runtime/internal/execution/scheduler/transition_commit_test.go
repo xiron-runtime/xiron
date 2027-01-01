@@ -214,10 +214,23 @@ func TestSchedulerStopsOnCompletionOwnerConflict(t *testing.T) {
 		t.Fatalf("Subscribe ExecutionFailed: %v", err)
 	}
 	defer func() { _ = failed.Close() }()
+	ready, err := bus.Subscribe(event.CapabilityReady, 2)
+	if err != nil {
+		t.Fatalf("Subscribe CapabilityReady: %v", err)
+	}
+	defer func() { _ = ready.Close() }()
 
 	runErr := make(chan error, 1)
 	go func() { runErr <- sched.Run(ctx) }()
 	exec := startExecution(t, ctx, bus, store, singleCapabilityBlueprint("cap"))
+	select {
+	case received := <-ready.Events():
+		if received.Metadata.ExecutionID != exec.ID || received.Metadata.CapabilityID != "cap" {
+			t.Fatalf("ready event = %+v, want execution %s capability cap", received.Metadata, exec.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler did not publish CapabilityReady before completion")
+	}
 	if err := bus.Publish(ctx, event.New(event.CapabilityCompleted, exec.ID, exec.CorrelationID, "cap",
 		event.CapabilityCompletedPayload{Result: map[string]any{"ok": true}})); err != nil {
 		t.Fatalf("publish CapabilityCompleted: %v", err)

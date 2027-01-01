@@ -714,6 +714,22 @@ func (c completionConflictCommitter) CompleteDispatchIntent(context.Context, cor
 	return storage.ErrOwnerConflict
 }
 
+func TestClaimFailureOwnershipConflictNotifiesRuntime(t *testing.T) {
+	conflicts := make(chan error, 1)
+	engineInstance := &ExecutorEngine{
+		onOwnerConflict: func(err error) { conflicts <- err },
+	}
+	engineInstance.publishClaimFailure(context.Background(), context.Background(), nil, "cap_commit", storage.ErrOwnerConflict)
+	select {
+	case got := <-conflicts:
+		if !errors.Is(got, storage.ErrOwnerConflict) {
+			t.Fatalf("callback error = %v, want owner conflict", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("claimed transition fencing failure did not notify runtime")
+	}
+}
+
 func TestDispatchCompletionOwnershipConflictNotifiesRuntime(t *testing.T) {
 	execution, err := exec.NewExecution(claimBlueprint("cap_complete"), core.NewID("corr_"), "inst_complete", "", "", "", "")
 	if err != nil {

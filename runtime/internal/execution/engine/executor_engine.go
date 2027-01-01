@@ -192,6 +192,7 @@ func (e *ExecutorEngine) executeCapability(ctx context.Context, received event.E
 		return
 	}
 	if err != nil {
+		e.notifyOwnerConflict(err)
 		slog.Error("load execution for capability",
 			slog.String("execution_id", string(received.Metadata.ExecutionID)),
 			slog.String("capability_id", string(received.Metadata.CapabilityID)),
@@ -440,6 +441,7 @@ func confirmDispatchOwnership(ctx context.Context) error {
 // from recording a failure after ownership has moved to another worker. The
 // outer engine context is retained for event delivery when the claim is valid.
 func (e *ExecutorEngine) publishClaimFailure(ctx, claimCtx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
+	e.notifyOwnerConflict(err)
 	if errors.Is(context.Cause(claimCtx), errDispatchLeaseUnconfirmed) {
 		return
 	}
@@ -741,6 +743,7 @@ func (e *ExecutorEngine) publishFailure(ctx context.Context, execution *exec.Exe
 // scope, for the reason given on publishFailure: publishing on a context that is
 // already cancelled would race the cancellation against delivery.
 func (e *ExecutorEngine) publishStopped(ctx, scopeCtx context.Context, execution *exec.Execution, capabilityID core.ID, err error) {
+	e.notifyOwnerConflict(err)
 	if scopeCtx.Err() == nil {
 		e.publishFailure(ctx, execution, capabilityID, err)
 		return

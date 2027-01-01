@@ -748,3 +748,87 @@ func TestDispatchCompletionOwnershipConflictNotifiesRuntime(t *testing.T) {
 		t.Fatal("dispatch completion fencing failure did not notify runtime")
 	}
 }
+
+
+// claimConflictCommitter fails before the worker acquires a dispatch intent.
+type claimConflictCommitter struct {
+	*claimCommitter
+}
+
+func (c claimConflictCommitter) ClaimDispatchIntent(context.Context, *exec.DispatchIntent, string, time.Duration) (*exec.DispatchIntent, bool, error) {
+	return nil, false, storage.ErrOwnerConflict
+}
+
+func TestDispatchClaimOwnershipConflictNotifiesRuntime(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("cap_claim"), core.NewID("corr_"), "inst_claim", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap_claim", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	base := newClaimCommitter()
+	conflicts := make(chan error, 1)
+	engineInstance := &ExecutorEngine{
+		committer: claimConflictCommitter{claimCommitter: base},
+		owner: "engine_test",
+		onOwnerConflict: func(err error) { conflicts <- err },
+	}
+	_, _, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap_claim", invocation{})
+	if !errors.Is(err, storage.ErrOwnerConflict) || claimed {
+		t.Fatalf("claimDispatch = claimed %v, err %v; want owner conflict without claim", claimed, err)
+	}
+	select {
+	case got := <-conflicts:
+		if !errors.Is(got, storage.ErrOwnerConflict) {
+			t.Fatalf("callback error = %v, want owner conflict", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("claim fencing failure did not notify runtime")
+	}
+}
+
+func TestDispatchRenewalOwnershipConflictNotifiesRuntime(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("cap_renew"), core.NewID("corr_"), "inst_renew", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap_renew", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	committer := newClaimCommitter()
+	committer.allow(execution.ID, "cap_renew", attemptID)
+	committer.renewErr = storage.ErrOwnerConflict
+	conflicts := make(chan error, 1)
+	engineInstance := &ExecutorEngine{
+		committer: committer,
+		owner: "engine_test",
+		dispatchLease: 30 * time.Millisecond,
+		onOwnerConflict: func(err error) { conflicts <- err },
+	}
+	claimCtx, release, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap_renew", invocation{})
+	if err != nil || !claimed {
+		t.Fatalf("claimDispatch: claimed=%v err=%v", claimed, err)
+	}
+	defer release()
+	select {
+	case got := <-conflicts:
+		if !errors.Is(got, storage.ErrOwnerConflict) {
+			t.Fatalf("callback error = %v, want owner conflict", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("renewal fencing failure did not notify runtime")
+	}
+	select {
+	case <-claimCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("claim context was not cancelled after ownership conflict")
+	}
+}

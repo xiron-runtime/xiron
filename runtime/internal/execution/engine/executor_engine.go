@@ -151,6 +151,12 @@ func NewExecutorEngine(bus contracts.EventBus, registry contracts.ExecutorRegist
 	return e, nil
 }
 
+func (e *ExecutorEngine) notifyOwnerConflict(err error) {
+	if errors.Is(err, storage.ErrOwnerConflict) && e.onOwnerConflict != nil {
+		e.onOwnerConflict(err)
+	}
+}
+
 func (e *ExecutorEngine) Run(ctx context.Context) error {
 	var workers sync.WaitGroup
 	defer func() {
@@ -488,11 +494,13 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		_, won, claimErr = fenced.ClaimDispatchIntentFenced(ctx, intent, claimOwner, lease, e.owner, e.ownerRevision)
 	} else {
 		if err := e.committer.ClaimFencingByOwner(ctx, e.owner); err != nil {
+			e.notifyOwnerConflict(err)
 			return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, err)
 		}
 		_, won, claimErr = e.committer.ClaimDispatchIntent(ctx, intent, claimOwner, lease)
 	}
 	if claimErr != nil {
+		e.notifyOwnerConflict(claimErr)
 		return nil, nil, false, fmt.Errorf("claim dispatch intent for capability %s: %w", capabilityID, claimErr)
 	}
 	if !won {
@@ -519,6 +527,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 	})
 	claimCtx = exec.WithDispatchOwnershipConfirmation(claimCtx, func(confirmCtx context.Context) error {
 		if err := renewDispatchLease(confirmCtx, interval, renew); err != nil {
+			e.notifyOwnerConflict(err)
 			cause := errors.Join(errDispatchLeaseUnconfirmed, err)
 			cancelClaim(cause)
 			return cause
@@ -538,6 +547,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 					return
 				case <-ticker.C:
 					if err := renewDispatchLease(claimCtx, interval, renew); err != nil {
+						e.notifyOwnerConflict(err)
 						slog.Error("renew dispatch intent lease",
 							slog.String("execution_id", string(execution.ID)),
 							slog.String("capability_id", string(capabilityID)),
@@ -566,9 +576,7 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 		} else {
 			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, claimOwner)
 		}
-		if errors.Is(completeErr, storage.ErrOwnerConflict) && e.onOwnerConflict != nil {
-			e.onOwnerConflict(completeErr)
-		}
+		e.notifyOwnerConflict(completeErr)
 		if completeErr != nil {
 			slog.Error("complete dispatch intent",
 				slog.String("execution_id", string(execution.ID)),

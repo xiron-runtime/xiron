@@ -728,8 +728,7 @@ func (m *Manager) recoverInstance(
 			continue
 		}
 		if err := inst.RecoverExecution(ctx, exec, inst.Blueprint, nil); err != nil {
-			_ = inst.Stop()
-			return fmt.Errorf("recover execution %s on instance %s: %w", exec.ID, rec.ID, err)
+			return m.abortRecoveryInstance(inst, fmt.Errorf("recover execution %s on instance %s: %w", exec.ID, rec.ID, err))
 		}
 	}
 	for _, exec := range executions {
@@ -737,13 +736,11 @@ func (m *Manager) recoverInstance(
 			continue
 		}
 		if exec.DetachedCapabilityID == "" {
-			_ = inst.Stop()
-			return fmt.Errorf("recover detached task %s on instance %s: task has no origin capability", exec.ID, rec.ID)
+			return m.abortRecoveryInstance(inst, fmt.Errorf("recover detached task %s on instance %s: task has no origin capability", exec.ID, rec.ID))
 		}
 		scope, ok := inst.Blueprint.Detached[exec.DetachedCapabilityID]
 		if !ok {
-			_ = inst.Stop()
-			return fmt.Errorf("recover detached task %s on instance %s: capability %s has no detached scope", exec.ID, rec.ID, exec.DetachedCapabilityID)
+			return m.abortRecoveryInstance(inst, fmt.Errorf("recover detached task %s on instance %s: capability %s has no detached scope", exec.ID, rec.ID, exec.DetachedCapabilityID))
 		}
 		var pendingInput map[string]any
 		if exec.Status() == execution.StatusPending {
@@ -751,21 +748,18 @@ func (m *Manager) recoverInstance(
 			if parent == nil {
 				parent, err = execStore.Get(ctx, exec.ParentExecutionID)
 				if err != nil {
-					_ = inst.Stop()
-					return fmt.Errorf("recover detached task %s: load parent %s: %w", exec.ID, exec.ParentExecutionID, err)
+					return m.abortRecoveryInstance(inst, fmt.Errorf("recover detached task %s: load parent %s: %w", exec.ID, exec.ParentExecutionID, err))
 				}
 			}
 			pendingInput = parent.Params(exec.DetachedCapabilityID)
 		}
 		if err := inst.RecoverExecution(ctx, exec, scope, pendingInput); err != nil {
-			_ = inst.Stop()
-			return fmt.Errorf("recover detached task %s on instance %s: %w", exec.ID, rec.ID, err)
+			return m.abortRecoveryInstance(inst, fmt.Errorf("recover detached task %s on instance %s: %w", exec.ID, rec.ID, err))
 		}
 	}
 
 	if err := inst.Start(); err != nil {
-		_ = inst.Stop()
-		return fmt.Errorf("start recovered instance %s: %w", rec.ID, err)
+		return m.abortRecoveryInstance(inst, fmt.Errorf("start recovered instance %s: %w", rec.ID, err))
 	}
 
 	m.mu.Lock()
@@ -779,8 +773,7 @@ func (m *Manager) recoverInstance(
 		m.setOwnerLease(nil)
 		err := storage.ErrOwnerConflict
 		inst.fail(err)
-		_ = inst.Stop()
-		return fmt.Errorf("publish recovered instance %s: %w", rec.ID, err)
+		return m.abortRecoveryInstance(inst, fmt.Errorf("publish recovered instance %s: %w", rec.ID, err))
 	}
 	if previous, ok := m.instancesByID[rec.ID]; ok {
 		delete(m.instancesByKey, previous.Key)
@@ -793,11 +786,33 @@ func (m *Manager) recoverInstance(
 		// Do not leak a live scheduler when recovery cannot durably publish its
 		// running state. In particular, a fencing conflict must fail closed.
 		inst.fail(err)
-		_ = inst.Stop()
-		return fmt.Errorf("persist recovered instance metadata for %s: %w", inst.ID, err)
+		return m.abortRecoveryInstance(inst, fmt.Errorf("persist recovered instance metadata for %s: %w", inst.ID, err))
 	}
 	return nil
 }
+
+}
+
+// abortRecoveryInstance joins shutdown failures and registers any runtime that
+// did not reach a terminal state. NewManager's failed-startup cleanup can then
+// retry its shutdown and, critically, retain the owner lease if it is still live.
+func (m *Manager) abortRecoveryInstance(inst *Instance, cause error) error {
+	stopErr := inst.Stop()
+	status := inst.Status()
+	if status == StatusRunning || status == StatusStarting || status == StatusStopping {
+		m.mu.Lock()
+		m.instancesByID[inst.ID] = inst
+		m.instancesByKey[inst.Key] = inst
+		m.mu.Unlock()
+		cause = errors.Join(cause, fmt.Errorf(
+			"recovery instance %s remains %s after shutdown attempt",
+			inst.ID, status,
+		))
+	}
+	if stopErr != nil {
+		cause = errors.Join(cause, fmt.Errorf("stop recovery instance %s: %w", inst.ID, stopErr))
+	}
+	return cause
 
 func (m *Manager) Get(key protocol.InstanceKey) (*Instance, bool) {
 	m.mu.RLock()

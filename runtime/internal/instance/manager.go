@@ -180,13 +180,54 @@ func NewManager(parent context.Context, workers int, detachedDrainTimeout time.D
 	}
 
 	if err := m.reconcile(parent); err != nil {
-		if m.leaseCancel != nil {
-			m.leaseCancel()
-		}
-		return nil, err
+		cleanupErr := m.cleanupFailedStartup()
+		return nil, errors.Join(err, cleanupErr)
 	}
 
 	return m, nil
+}
+
+// cleanupFailedStartup drains any runtimes that recovery started before a
+// later recovery step failed. NewManager does not return the Manager on this
+// path, so leaving those instances running would orphan schedulers and workers
+// with no owner able to stop them. Stop runtimes before releasing the lease.
+func (m *Manager) cleanupFailedStartup() error {
+	m.mu.RLock()
+	instances := make([]*Instance, 0, len(m.instancesByID))
+	for _, inst := range m.instancesByID {
+		instances = append(instances, inst)
+	}
+	m.mu.RUnlock()
+
+	var cleanupErrors []error
+	for _, inst := range instances {
+		status := inst.Status()
+		if status != StatusRunning && status != StatusStarting {
+			continue
+		}
+		if err := inst.Stop(); err != nil {
+			cleanupErrors = append(cleanupErrors, fmt.Errorf("stop recovered instance %s after startup failure: %w", inst.ID, err))
+		}
+	}
+
+	if m.leaseCancel != nil {
+		m.leaseCancel()
+	}
+	if m.leaseDone != nil {
+		<-m.leaseDone
+	}
+	lease := m.ownerLeaseSnapshot()
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 {
+		return errors.Join(cleanupErrors...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision); err != nil && !errors.Is(err, storage.ErrOwnerConflict) {
+		cleanupErrors = append(cleanupErrors, fmt.Errorf("release execution owner lease after startup failure: %w", err))
+	} else {
+		m.setOwnerLease(nil)
+	}
+	return errors.Join(cleanupErrors...)
 }
 
 // reconcile registers instances whose metadata was persisted by a previous

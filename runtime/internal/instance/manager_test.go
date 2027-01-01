@@ -279,6 +279,27 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	}
 }
 
+func TestManagerCloseHonorsContextWhileWaitingForMutation(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	// Hold the gate as if a manager mutation is still in progress. Close must
+	// honor its deadline instead of waiting indefinitely for that operation.
+	<-manager.mutationGate
+	closeCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if err := manager.Close(closeCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close while mutation is active = %v, want context deadline", err)
+	}
+	manager.mutationGate <- struct{}{}
+	if err := manager.Close(ctx); err != nil {
+		t.Fatalf("Close after mutation gate is released: %v", err)
+	}
+}
+
 func TestManagerMutationGateRejectsOperationsAfterClose(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

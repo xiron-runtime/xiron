@@ -279,6 +279,46 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	}
 }
 
+func TestManagerCloseRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_manager_close_blocked", Version: "1.0.0", Hash: "manager_close_blocked_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_manager_close_blocked")
+
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	if !created || inst.Status() != StatusRunning {
+		t.Fatalf("instance created=%v status=%s, want running", created, inst.Status())
+	}
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager has no owner lease")
+	}
+
+	// A runtime that cannot be stopped must prevent lease transfer at close.
+	inst.readOnly = true
+	closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := manager.Close(closeCtx); err == nil {
+		t.Fatal("manager.Close succeeded while runtime remained active")
+	}
+	if inst.Status() != StatusRunning {
+		t.Fatalf("instance status after failed close = %s, want running", inst.Status())
+	}
+	if got := manager.ownerLeaseSnapshot(); got == nil || got.Revision != lease.Revision {
+		t.Fatalf("owner lease after failed close = %+v, want retained revision %d", got, lease.Revision)
+	}
+	if _, err := store.AcquireOwnerLease(ctx, "manager-close-blocked-successor", storage.OwnerRoleProject); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("successor lease acquisition error = %v, want owner conflict", err)
+	}
+}
+
 func TestManagerFailsLiveInstancesAfterOwnershipLoss(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

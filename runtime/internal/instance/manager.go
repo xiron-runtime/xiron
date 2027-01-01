@@ -541,6 +541,40 @@ func (m *Manager) Close(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	m.closeOnce.Do(func() {
+		// A manager must drain every locally owned runtime before releasing its
+		// store-wide lease. Otherwise a successor could acquire ownership while
+		// this process still has schedulers or executor workers in flight.
+		m.mu.RLock()
+		instances := make([]*Instance, 0, len(m.instancesByID))
+		for _, inst := range m.instancesByID {
+			instances = append(instances, inst)
+		}
+		m.mu.RUnlock()
+		sortInstancesByID(instances)
+
+		var closeErrors []error
+		unsafeToReleaseLease := false
+		for _, inst := range instances {
+			if inst.readOnly {
+				continue
+			}
+			status := inst.Status()
+			if status != StatusRunning && status != StatusStarting && status != StatusStopping {
+				continue
+			}
+			if err := inst.Stop(); err != nil {
+				closeErrors = append(closeErrors, fmt.Errorf("stop instance %s during manager close: %w", inst.ID, err))
+			}
+			status = inst.Status()
+			if status == StatusRunning || status == StatusStarting || status == StatusStopping {
+				unsafeToReleaseLease = true
+				closeErrors = append(closeErrors, fmt.Errorf(
+					"instance %s remains %s during manager close; retaining execution owner lease",
+					inst.ID, status,
+				))
+			}
+		}
+
 		if m.leaseCancel != nil {
 			m.leaseCancel()
 		}
@@ -548,9 +582,13 @@ func (m *Manager) Close(ctx context.Context) error {
 			select {
 			case <-m.leaseDone:
 			case <-ctx.Done():
-				m.closeErr = ctx.Err()
+				m.closeErr = errors.Join(errors.Join(closeErrors...), ctx.Err())
 				return
 			}
+		}
+		if unsafeToReleaseLease {
+			m.closeErr = errors.Join(closeErrors...)
+			return
 		}
 
 		lease := m.ownerLeaseSnapshot()
@@ -566,6 +604,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		if m.closeErr == nil {
 			m.setOwnerLease(nil)
 		}
+		m.closeErr = errors.Join(errors.Join(closeErrors...), m.closeErr)
 	})
 	return m.closeErr
 }

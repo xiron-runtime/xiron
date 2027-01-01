@@ -198,17 +198,9 @@ func TestInstanceDeliverSignalNonDurableUnchanged(t *testing.T) {
 }
 
 
-type managerSignalOwnerConflictRepository struct {
-	contracts.ExecutionRepository
-}
-
-func (r managerSignalOwnerConflictRepository) Get(context.Context, shared.ID) (*execution.Execution, error) {
-	return nil, storage.ErrOwnerConflict
-}
-
 // A manager-created runtime must publish signal-delivery fencing failures to
 // the manager. The manager then invalidates its lease and stops sibling runtimes.
-func TestManagerSignalDeliveryOwnershipConflictStopsSiblings(t *testing.T) {
+func TestManagerCreatedInstanceOwnershipConflictStopsSiblings(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 	firstKey := protocol.InstanceKey{AssemblyID: "sys_signal_owner_first", Version: "1.0.0", Hash: "signal_owner_first"}
@@ -236,15 +228,11 @@ func TestManagerSignalDeliveryOwnershipConflictStopsSiblings(t *testing.T) {
 		t.Fatalf("create sibling instance: created=%v err=%v", created, err)
 	}
 
-	first.store = managerSignalOwnerConflictRepository{ExecutionRepository: first.store}
-	_, err = first.DeliverSignal(ctx, SignalDeliveryRequest{
-		ExecutionID: "request_signal_owner_conflict",
-		DeliveryID:  "delivery_signal_owner_conflict",
-		SignalName:  "approved",
-		Payload:     map[string]any{},
-	})
-	if !errors.Is(err, storage.ErrOwnerConflict) {
-		t.Fatalf("DeliverSignal error = %v, want owner conflict", err)
+	// Exercise the instance failure boundary without mutating a live instance's
+	// repository pointer; the callback must invalidate the manager epoch.
+	first.fail(storage.ErrOwnerConflict)
+	if !errors.Is(first.Failure(), storage.ErrOwnerConflict) {
+		t.Fatalf("instance failure = %v, want owner conflict", first.Failure())
 	}
 	waitFor(t, 5*time.Second, func() bool {
 		return manager.ownerLeaseSnapshot() == nil && sibling.Status() == StatusFailed

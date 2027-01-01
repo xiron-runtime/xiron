@@ -279,6 +279,30 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	}
 }
 
+func TestManagerMutationGateRejectsOperationsAfterClose(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	if err := manager.Close(ctx); err != nil {
+		t.Fatalf("close manager: %v", err)
+	}
+	if err := manager.Stop(ctx, "missing"); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("Stop after close = %v, want ErrManagerClosed", err)
+	}
+	if err := manager.Clear(ctx, true); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("Clear after close = %v, want ErrManagerClosed", err)
+	}
+	if _, err := manager.RemoveByAssembly(ctx, protocol.InstanceKey{AssemblyID: "sys_missing"}, true); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("RemoveByAssembly after close = %v, want ErrManagerClosed", err)
+	}
+	if _, err := manager.Remove(ctx, "inst_missing", true); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("Remove after close = %v, want ErrManagerClosed", err)
+	}
+}
+
 func TestManagerCloseRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)

@@ -77,11 +77,31 @@ type Manager struct {
 	leaseCancel  context.CancelFunc
 	leaseDone    chan struct{}
 	closeMu      sync.Mutex
+	mutationGate chan struct{}
 
 	// lifecycle is guarded by mu. Once closing begins, no new instance may be
 	// admitted; a failed Close remains retryable but keeps admission fenced.
 	closing bool
 	closed  bool
+}
+
+// acquireMutation serializes manager-level destructive operations with Close.
+// The channel makes waiting context-aware; callers cannot begin a mutation once
+// shutdown has published its admission fence.
+func (m *Manager) acquireMutation(ctx context.Context) (func(), error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-m.mutationGate:
+	}
+	m.mu.RLock()
+	closing := m.closing || m.closed
+	m.mu.RUnlock()
+	if closing {
+		m.mutationGate <- struct{}{}
+		return nil, ErrManagerClosed
+	}
+	return func() { m.mutationGate <- struct{}{} }, nil
 }
 
 // ErrActiveExecutions reports a destructive operation refused because an
@@ -150,8 +170,10 @@ func NewManager(parent context.Context, workers int, detachedDrainTimeout time.D
 		durability:           durability,
 		executionPolicy:      executionPolicy,
 		ownerRole:            role,
+		mutationGate:         make(chan struct{}, 1),
 	}
 
+	m.mutationGate <- struct{}{}
 	m.onOwnerChanged = optsApplied.onOwnerChanged
 
 	// Acquire the execution owner lease BEFORE recovering executions so that
@@ -552,6 +574,12 @@ func (m *Manager) Close(ctx context.Context) error {
 	// retry after a transient runtime shutdown or lease-store failure.
 	m.closeMu.Lock()
 	defer m.closeMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.mutationGate:
+	}
+	defer func() { m.mutationGate <- struct{}{} }()
 
 	m.mu.Lock()
 	if m.closed {
@@ -1207,6 +1235,11 @@ func withExecutors(reg assembly.RegisteredAssembly) (Option, error) {
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) error {
+	release, err := m.acquireMutation(ctx)
+	if err != nil {
+	return err
+	}
+	defer release()
 	if err := m.enforceOwner(); err != nil {
 		return err
 	}
@@ -1237,6 +1270,11 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 // deleted along with its durable metadata. Unless force is set, removal is
 // refused while the instance owns unfinished executions.
 func (m *Manager) Remove(ctx context.Context, target string, force bool) (removed bool, err error) {
+	release, err := m.acquireMutation(ctx)
+	if err != nil {
+	return false, err
+	}
+	defer release()
 	if err := m.enforceOwner(); err != nil {
 		return false, err
 	}
@@ -1345,6 +1383,11 @@ func (m *Manager) removeInstance(ctx context.Context, inst *Instance, force bool
 // instances removed. Unless force is set, removal is refused when any matching
 // instance still owns unfinished executions.
 func (m *Manager) RemoveByAssembly(ctx context.Context, key protocol.InstanceKey, force bool) (int, error) {
+	release, err := m.acquireMutation(ctx)
+	if err != nil {
+	return 0, err
+	}
+	defer release()
 	if err := m.enforceOwner(); err != nil {
 		return 0, err
 	}
@@ -1400,6 +1443,11 @@ func refuseActiveExecutions(ctx context.Context, inst *Instance) error {
 // Clear stops and removes every tracked instance. Unless force is set, clearing
 // is refused when any instance still owns unfinished executions.
 func (m *Manager) Clear(ctx context.Context, force bool) error {
+	release, err := m.acquireMutation(ctx)
+	if err != nil {
+	return err
+	}
+	defer release()
 	if err := m.enforceOwner(); err != nil {
 		return err
 	}

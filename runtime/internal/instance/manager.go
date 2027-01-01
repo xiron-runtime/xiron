@@ -77,11 +77,20 @@ type Manager struct {
 	leaseCancel  context.CancelFunc
 	leaseDone    chan struct{}
 	closeMu      sync.Mutex
+
+	// lifecycle is guarded by mu. Once closing begins, no new instance may be
+	// admitted; a failed Close remains retryable but keeps admission fenced.
+	closing bool
+	closed  bool
 }
 
 // ErrActiveExecutions reports a destructive operation refused because an
 // instance still owns executions that have not reached a terminal state.
 var ErrActiveExecutions = errors.New("instance has unfinished executions")
+
+// ErrManagerClosed reports that instance creation was attempted after manager
+// shutdown began. A failed shutdown remains closed to admission until retried.
+var ErrManagerClosed = errors.New("instance manager is closing or closed")
 
 func NewManager(parent context.Context, workers int, detachedDrainTimeout time.Duration, store storage.Store, assemblies *assembly.Repository, opts ...Option) (*Manager, error) {
 	if parent == nil {
@@ -544,12 +553,20 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.closeMu.Lock()
 	defer m.closeMu.Unlock()
 
-	m.mu.RLock()
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	// Publish the admission fence under the same lock used by GetOrCreate.
+	// Any creator already holding the lock finishes before this snapshot;
+	// creators arriving later observe closing and cannot publish a runtime.
+	m.closing = true
 	instances := make([]*Instance, 0, len(m.instancesByID))
 	for _, inst := range m.instancesByID {
 		instances = append(instances, inst)
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	sortInstancesByID(instances)
 
 	var closeErrors []error
@@ -610,6 +627,11 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	if releaseErr == nil {
 		m.setOwnerLease(nil)
+		if releaseErr == nil {
+			m.mu.Lock()
+			m.closed = true
+			m.mu.Unlock()
+		}
 	}
 	return errors.Join(errors.Join(closeErrors...), releaseErr)
 }
@@ -1060,6 +1082,12 @@ func (m *Manager) attachFrozenBlueprint(ctx context.Context, exec *execution.Exe
 // resolved to its canonical form first so every addressing style shares the
 // same runtime.
 func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*Instance, bool, error) {
+	m.mu.RLock()
+	closing := m.closing || m.closed
+	m.mu.RUnlock()
+	if closing {
+		return nil, false, ErrManagerClosed
+	}
 	if err := m.enforceOwner(); err != nil {
 		return nil, false, err
 	}
@@ -1081,6 +1109,10 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 	}
 
 	m.mu.Lock()
+	if m.closing || m.closed {
+		m.mu.Unlock()
+		return nil, false, ErrManagerClosed
+	}
 	// Ownership may have been revoked while the immutable assembly was
 	// loading. Do not start a runtime if the heartbeat has already published
 	// that loss; the fenced metadata write remains the final race-safe guard.

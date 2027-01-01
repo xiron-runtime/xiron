@@ -308,6 +308,9 @@ func TestManagerCloseRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	if err := manager.Close(closeCtx); err == nil {
 		t.Fatal("manager.Close succeeded while runtime remained active")
 	}
+	if _, _, err := manager.GetOrCreate(ctx, key); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("GetOrCreate during retryable shutdown = %v, want ErrManagerClosed", err)
+	}
 	if inst.Status() != StatusRunning {
 		t.Fatalf("instance status after failed close = %s, want running", inst.Status())
 	}
@@ -325,6 +328,9 @@ func TestManagerCloseRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	}
 	if status := inst.Status(); status != StatusStopped {
 		t.Fatalf("instance status after successful retry = %s, want stopped", status)
+	}
+	if _, _, err := manager.GetOrCreate(ctx, key); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("GetOrCreate after successful close = %v, want ErrManagerClosed", err)
 	}
 	if got := manager.ownerLeaseSnapshot(); got != nil {
 		t.Fatalf("owner lease after successful retry = %+v, want released", got)

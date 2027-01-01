@@ -715,11 +715,21 @@ func (c completionConflictCommitter) CompleteDispatchIntent(context.Context, cor
 }
 
 func TestClaimFailureOwnershipConflictNotifiesRuntime(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("cap_commit"), core.NewID("corr_"), "inst_commit", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap_commit", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
 	conflicts := make(chan error, 1)
 	engineInstance := &ExecutorEngine{
 		onOwnerConflict: func(err error) { conflicts <- err },
 	}
-	engineInstance.publishClaimFailure(context.Background(), context.Background(), nil, "cap_commit", storage.ErrOwnerConflict)
+	engineInstance.publishClaimFailure(context.Background(), context.Background(), execution, "cap_commit", storage.ErrOwnerConflict)
 	select {
 	case got := <-conflicts:
 		if !errors.Is(got, storage.ErrOwnerConflict) {

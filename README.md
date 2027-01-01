@@ -1,6 +1,6 @@
 # Xiron
 
-![Xiron](https://raw.githubusercontent.com/xiron-runtime/.github/main/profile/brand.png)
+![Xiron](https://raw.githubusercontent.com/xiron-runtime/.github/main/profile/assets/brand.svg)
 
 **Xiron is an open-source framework for building and operating software systems from composable, executable capabilities.**
 

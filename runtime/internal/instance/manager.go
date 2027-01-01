@@ -200,13 +200,27 @@ func (m *Manager) cleanupFailedStartup() error {
 	m.mu.RUnlock()
 
 	var cleanupErrors []error
+	unsafeToReleaseLease := false
 	for _, inst := range instances {
 		status := inst.Status()
-		if status != StatusRunning && status != StatusStarting {
+		if status != StatusRunning && status != StatusStarting && status != StatusStopping {
 			continue
 		}
 		if err := inst.Stop(); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("stop recovered instance %s after startup failure: %w", inst.ID, err))
+		}
+		// Stop may fail before the runtime reaches a terminal state (for
+		// example, a read-only instance cannot perform a fenced shutdown).
+		// Releasing the manager lease in that case would let a successor run
+		// while this process could still have live workers. Keep the lease until
+		// its TTL expires; the store fence remains the safety boundary.
+		status = inst.Status()
+		if status == StatusRunning || status == StatusStarting || status == StatusStopping {
+			unsafeToReleaseLease = true
+			cleanupErrors = append(cleanupErrors, fmt.Errorf(
+				"recovered instance %s remains %s after startup cleanup; retaining execution owner lease",
+				inst.ID, status,
+			))
 		}
 	}
 
@@ -215,6 +229,9 @@ func (m *Manager) cleanupFailedStartup() error {
 	}
 	if m.leaseDone != nil {
 		<-m.leaseDone
+	}
+	if unsafeToReleaseLease {
+		return errors.Join(cleanupErrors...)
 	}
 	lease := m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 {

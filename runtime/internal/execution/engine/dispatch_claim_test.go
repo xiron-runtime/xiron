@@ -758,7 +758,10 @@ func TestClaimFailureOwnershipConflictNotifiesRuntime(t *testing.T) {
 		t.Fatalf("MarkCapabilityReady: %v", err)
 	}
 	conflicts := make(chan error, 1)
+	bus := event.NewBus()
+	defer bus.Close()
 	engineInstance := &ExecutorEngine{
+		bus: bus,
 		onOwnerConflict: func(err error) { conflicts <- err },
 	}
 	engineInstance.publishClaimFailure(context.Background(), context.Background(), execution, "cap_commit", storage.ErrOwnerConflict)

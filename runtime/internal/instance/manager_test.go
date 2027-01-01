@@ -610,3 +610,43 @@ func TestFailureCallbackDoesNotRecreateRemovedInstanceMetadata(t *testing.T) {
 		t.Fatalf("removed instance metadata status = %s, want unchanged running state", rec.Status)
 	}
 }
+
+func TestFailedStartupCleanupStopsRecoveredInstancesAndReleasesLease(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_startup_cleanup", Version: "1.0.0", Hash: "startup_cleanup_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_startup_cleanup")
+
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("GetOrCreate: %v", err)
+	}
+	if !created || inst.Status() != StatusRunning {
+		t.Fatalf("instance created=%v status=%s, want running", created, inst.Status())
+	}
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager did not acquire owner lease")
+	}
+
+	if err := manager.cleanupFailedStartup(); err != nil {
+		t.Fatalf("cleanupFailedStartup: %v", err)
+	}
+	if inst.Status() != StatusStopped {
+		t.Fatalf("recovered instance status after cleanup = %s, want stopped", inst.Status())
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("owner lease after failed startup cleanup = %+v, want nil", got)
+	}
+	next, err := store.AcquireOwnerLease(ctx, "startup-cleanup-successor", storage.OwnerRoleProject)
+	if err != nil {
+		t.Fatalf("acquire lease after startup cleanup: %v", err)
+	}
+	if next.Revision <= lease.Revision {
+		t.Fatalf("successor revision = %d, want greater than %d", next.Revision, lease.Revision)
+	}
+}

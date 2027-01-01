@@ -575,9 +575,6 @@ func (m *Manager) Close(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errors.Join(closeErrors...), err)
 		}
-		if inst.readOnly {
-			continue
-		}
 		status := inst.Status()
 		if status != StatusRunning && status != StatusStarting && status != StatusStopping {
 			continue

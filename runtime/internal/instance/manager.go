@@ -192,6 +192,14 @@ func NewManager(parent context.Context, workers int, detachedDrainTimeout time.D
 // later recovery step failed. NewManager does not return the Manager on this
 // path, so leaving those instances running would orphan schedulers and workers
 // with no owner able to stop them. Stop runtimes before releasing the lease.
+// sortInstancesByID gives manager-wide lifecycle operations a stable order.
+// This makes cleanup failures reproducible and keeps bulk operations predictable.
+func sortInstancesByID(instances []*Instance) {
+	sort.Slice(instances, func(i, j int) bool {
+		return instances[i].ID < instances[j].ID
+	})
+}
+
 func (m *Manager) cleanupFailedStartup() error {
 	m.mu.RLock()
 	instances := make([]*Instance, 0, len(m.instancesByID))
@@ -199,6 +207,7 @@ func (m *Manager) cleanupFailedStartup() error {
 		instances = append(instances, inst)
 	}
 	m.mu.RUnlock()
+	sortInstancesByID(instances)
 
 	var cleanupErrors []error
 	unsafeToReleaseLease := false
@@ -495,6 +504,7 @@ func (m *Manager) failInstancesOnOwnershipLoss() {
 		instances = append(instances, inst)
 	}
 	m.mu.RUnlock()
+	sortInstancesByID(instances)
 
 	for _, inst := range instances {
 		inst.fail(storage.ErrOwnerConflict)
@@ -1102,6 +1112,7 @@ func (m *Manager) List(opts protocol.ListOptions) []*Instance {
 		}
 	}
 
+	sortInstancesByID(result)
 	return result
 }
 
@@ -1269,6 +1280,7 @@ func (m *Manager) RemoveByAssembly(ctx context.Context, key protocol.InstanceKey
 		matches = append(matches, inst)
 	}
 	m.mu.RUnlock()
+	sortInstancesByID(matches)
 
 	if !force {
 		for _, inst := range matches {
@@ -1317,6 +1329,7 @@ func (m *Manager) Clear(ctx context.Context, force bool) error {
 		instances = append(instances, inst)
 	}
 	m.mu.RUnlock()
+	sortInstancesByID(instances)
 
 	if !force {
 		for _, inst := range instances {

@@ -213,13 +213,7 @@ func NewManager(parent context.Context, workers int, detachedDrainTimeout time.D
 	// heartbeat starts before recovery because rebuilding a large durable
 	// instance can take longer than the lease TTL.
 	if lease != nil && lease.OwnerID == ownerID && lease.Revision != 0 {
-		leaseCtx, cancel := context.WithCancel(parent)
-		m.leaseCancel = cancel
-		m.leaseDone = make(chan struct{})
-		go func() {
-			defer close(m.leaseDone)
-			m.renewOwnerLeaseLoop(leaseCtx)
-		}()
+		m.startOwnerLeaseHeartbeat()
 	}
 
 	if err := m.reconcile(parent); err != nil {
@@ -657,6 +651,9 @@ func (m *Manager) Close(ctx context.Context) error {
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		// The old heartbeat has exited, so it is safe to start a new generation
+		// and keep the retained lease alive for a later Close retry.
+		m.startOwnerLeaseHeartbeat()
 		return errors.Join(errors.Join(closeErrors...), err)
 	}
 
@@ -678,8 +675,31 @@ func (m *Manager) Close(ctx context.Context) error {
 		m.mu.Lock()
 		m.closed = true
 		m.mu.Unlock()
+	} else {
+		// A transient release failure must not silently turn a retryable Close
+		// into an unrenewed lease that expires underneath live manager state.
+		m.startOwnerLeaseHeartbeat()
 	}
 	return errors.Join(errors.Join(closeErrors...), releaseErr)
+}
+
+// startOwnerLeaseHeartbeat starts a fresh heartbeat generation after a
+// previous Close attempt had to stop renewal but could not release the lease.
+// Callers serialize lifecycle changes with closeMu and only restart while the
+// cached lease still belongs to this manager.
+func (m *Manager) startOwnerLeaseHeartbeat() {
+	lease := m.ownerLeaseSnapshot()
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
+		return
+	}
+	leaseCtx, cancel := context.WithCancel(m.parent)
+	done := make(chan struct{})
+	m.leaseCancel = cancel
+	m.leaseDone = done
+	go func() {
+		defer close(done)
+		m.renewOwnerLeaseLoop(leaseCtx)
+	}()
 }
 
 func (m *Manager) renewOwnerLeaseLoop(ctx context.Context) {

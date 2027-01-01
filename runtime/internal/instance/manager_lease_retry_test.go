@@ -1,0 +1,57 @@
+package instance
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
+)
+
+type releaseFailStore struct {
+	storage.Store
+	fail bool
+}
+
+func (s *releaseFailStore) ReleaseOwnerLease(ctx context.Context, ownerID string, revision uint64) error {
+	if s.fail {
+		return errors.New("injected owner lease release failure")
+	}
+	return s.Store.ReleaseOwnerLease(ctx, ownerID, revision)
+}
+
+func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
+	ctx := context.Background()
+	base := newTestStore(t)
+	store := &releaseFailStore{Store: base, fail: true}
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager did not acquire owner lease")
+	}
+	oldDone := manager.leaseDone
+	if err := manager.Close(ctx); err == nil || !errors.Is(err, errors.Unwrap(err)) && err.Error() == "" {
+		t.Fatalf("Close with injected release failure = %v, want release error", err)
+	}
+	if manager.leaseDone == oldDone {
+		t.Fatal("Close did not restart the owner heartbeat after release failure")
+	}
+	if got := manager.ownerLeaseSnapshot(); got == nil || got.Revision != lease.Revision {
+		t.Fatalf("owner lease after failed release = %+v, want retained revision %d", got, lease.Revision)
+	}
+	if err := store.Store.ClaimFencing(ctx, manager.ownerID, lease.Revision); err != nil {
+		t.Fatalf("retained lease is no longer authoritative after failed release: %v", err)
+	}
+
+	store.fail = false
+	if err := manager.Close(ctx); err != nil {
+		t.Fatalf("retry Close after release recovery: %v", err)
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("owner lease after successful retry = %+v, want nil", got)
+	}
+}

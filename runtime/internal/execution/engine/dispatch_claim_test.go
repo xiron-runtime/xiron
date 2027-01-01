@@ -714,6 +714,38 @@ func (c completionConflictCommitter) CompleteDispatchIntent(context.Context, cor
 	return storage.ErrOwnerConflict
 }
 
+type ownerConflictExecutionRepository struct{}
+
+func (ownerConflictExecutionRepository) Add(context.Context, *exec.Execution) error { return nil }
+func (ownerConflictExecutionRepository) Get(context.Context, core.ID) (*exec.Execution, error) {
+	return nil, storage.ErrOwnerConflict
+}
+func (ownerConflictExecutionRepository) Save(context.Context, *exec.Execution) error { return nil }
+func (ownerConflictExecutionRepository) Delete(context.Context, core.ID) error { return nil }
+func (ownerConflictExecutionRepository) List(context.Context) ([]*exec.Execution, error) {
+	return nil, nil
+}
+func (ownerConflictExecutionRepository) ListByInstance(context.Context, core.ID) ([]*exec.Execution, error) {
+	return nil, nil
+}
+
+func TestExecutionLoadOwnershipConflictNotifiesRuntime(t *testing.T) {
+	conflicts := make(chan error, 1)
+	engineInstance := &ExecutorEngine{
+		executions: ownerConflictExecutionRepository{},
+		onOwnerConflict: func(err error) { conflicts <- err },
+	}
+	engineInstance.executeCapability(context.Background(), event.New(event.CapabilityReady, "exec_load", "corr_load", "cap_load", event.CapabilityReadyPayload{}))
+	select {
+	case got := <-conflicts:
+		if !errors.Is(got, storage.ErrOwnerConflict) {
+			t.Fatalf("callback error = %v, want owner conflict", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("execution load fencing failure did not notify runtime")
+	}
+}
+
 func TestClaimFailureOwnershipConflictNotifiesRuntime(t *testing.T) {
 	execution, err := exec.NewExecution(claimBlueprint("cap_commit"), core.NewID("corr_"), "inst_commit", "", "", "", "")
 	if err != nil {

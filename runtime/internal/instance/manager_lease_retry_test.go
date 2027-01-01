@@ -9,6 +9,8 @@ import (
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 
+var errInjectedOwnerLeaseRelease = errors.New("injected owner lease release failure")
+
 type releaseFailStore struct {
 	storage.Store
 	fail bool
@@ -16,7 +18,7 @@ type releaseFailStore struct {
 
 func (s *releaseFailStore) ReleaseOwnerLease(ctx context.Context, ownerID string, revision uint64) error {
 	if s.fail {
-		return errors.New("injected owner lease release failure")
+		return errInjectedOwnerLeaseRelease
 	}
 	return s.Store.ReleaseOwnerLease(ctx, ownerID, revision)
 }
@@ -34,8 +36,8 @@ func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 		t.Fatal("manager did not acquire owner lease")
 	}
 	oldDone := manager.leaseDone
-	if err := manager.Close(ctx); err == nil || !errors.Is(err, errors.Unwrap(err)) && err.Error() == "" {
-		t.Fatalf("Close with injected release failure = %v, want release error", err)
+	if err := manager.Close(ctx); !errors.Is(err, errInjectedOwnerLeaseRelease) {
+		t.Fatalf("Close with injected release failure = %v, want injected release error", err)
 	}
 	if manager.leaseDone == oldDone {
 		t.Fatal("Close did not restart the owner heartbeat after release failure")

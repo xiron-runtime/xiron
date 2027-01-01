@@ -317,6 +317,21 @@ func TestManagerCloseRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	if _, err := store.AcquireOwnerLease(ctx, "manager-close-blocked-successor", storage.OwnerRoleProject); !errors.Is(err, storage.ErrOwnerConflict) {
 		t.Fatalf("successor lease acquisition error = %v, want owner conflict", err)
 	}
+
+	// A failed close is retryable after the runtime becomes stoppable.
+	inst.readOnly = false
+	if err := manager.Close(closeCtx); err != nil {
+		t.Fatalf("retry manager.Close after runtime repair: %v", err)
+	}
+	if status := inst.Status(); status != StatusStopped {
+		t.Fatalf("instance status after successful retry = %s, want stopped", status)
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("owner lease after successful retry = %+v, want released", got)
+	}
+	if _, err := store.AcquireOwnerLease(ctx, "manager-close-retry-successor", storage.OwnerRoleProject); err != nil {
+		t.Fatalf("successor could not acquire lease after retry: %v", err)
+	}
 }
 
 func TestManagerFailsLiveInstancesAfterOwnershipLoss(t *testing.T) {

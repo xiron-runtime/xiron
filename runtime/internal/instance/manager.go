@@ -76,8 +76,7 @@ type Manager struct {
 	ownerID      string
 	leaseCancel  context.CancelFunc
 	leaseDone    chan struct{}
-	closeOnce    sync.Once
-	closeErr     error
+	closeMu      sync.Mutex
 }
 
 // ErrActiveExecutions reports a destructive operation refused because an
@@ -540,74 +539,79 @@ func (m *Manager) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	m.closeOnce.Do(func() {
-		// A manager must drain every locally owned runtime before releasing its
-		// store-wide lease. Otherwise a successor could acquire ownership while
-		// this process still has schedulers or executor workers in flight.
-		m.mu.RLock()
-		instances := make([]*Instance, 0, len(m.instancesByID))
-		for _, inst := range m.instancesByID {
-			instances = append(instances, inst)
-		}
-		m.mu.RUnlock()
-		sortInstancesByID(instances)
+	// Serialize concurrent callers, but do not memoize failures: callers may
+	// retry after a transient runtime shutdown or lease-store failure.
+	m.closeMu.Lock()
+	defer m.closeMu.Unlock()
 
-		var closeErrors []error
-		unsafeToReleaseLease := false
-		for _, inst := range instances {
-			if inst.readOnly {
-				continue
-			}
-			status := inst.Status()
-			if status != StatusRunning && status != StatusStarting && status != StatusStopping {
-				continue
-			}
-			if err := inst.Stop(); err != nil {
-				closeErrors = append(closeErrors, fmt.Errorf("stop instance %s during manager close: %w", inst.ID, err))
-			}
-			status = inst.Status()
-			if status == StatusRunning || status == StatusStarting || status == StatusStopping {
-				unsafeToReleaseLease = true
-				closeErrors = append(closeErrors, fmt.Errorf(
-					"instance %s remains %s during manager close; retaining execution owner lease",
-					inst.ID, status,
-				))
-			}
-		}
+	m.mu.RLock()
+	instances := make([]*Instance, 0, len(m.instancesByID))
+	for _, inst := range m.instancesByID {
+		instances = append(instances, inst)
+	}
+	m.mu.RUnlock()
+	sortInstancesByID(instances)
 
-		if m.leaseCancel != nil {
-			m.leaseCancel()
+	var closeErrors []error
+	unsafeToReleaseLease := false
+	for _, inst := range instances {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(closeErrors...), err)
 		}
-		if m.leaseDone != nil {
-			select {
-			case <-m.leaseDone:
-			case <-ctx.Done():
-				m.closeErr = errors.Join(errors.Join(closeErrors...), ctx.Err())
-				return
-			}
+		if inst.readOnly {
+			continue
 		}
-		if unsafeToReleaseLease {
-			m.closeErr = errors.Join(closeErrors...)
-			return
+		status := inst.Status()
+		if status != StatusRunning && status != StatusStarting && status != StatusStopping {
+			continue
 		}
+		if err := inst.Stop(); err != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("stop instance %s during manager close: %w", inst.ID, err))
+		}
+		status = inst.Status()
+		if status == StatusRunning || status == StatusStarting || status == StatusStopping {
+			unsafeToReleaseLease = true
+			closeErrors = append(closeErrors, fmt.Errorf(
+				"instance %s remains %s during manager close; retaining execution owner lease",
+				inst.ID, status,
+			))
+		}
+	}
+	if unsafeToReleaseLease {
+		return errors.Join(closeErrors...)
+	}
 
-		lease := m.ownerLeaseSnapshot()
-		if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 {
-			m.closeErr = errors.Join(closeErrors...)
-			return
+	// Stop heartbeats only after runtimes are drained. A failed drain leaves
+	// the heartbeat active, preserving ownership while the caller repairs the
+	// runtime and retries Close.
+	if m.leaseCancel != nil {
+		m.leaseCancel()
+	}
+	if m.leaseDone != nil {
+		select {
+		case <-m.leaseDone:
+		case <-ctx.Done():
+			return errors.Join(errors.Join(closeErrors...), ctx.Err())
 		}
-		m.closeErr = storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision)
-		if errors.Is(m.closeErr, storage.ErrOwnerConflict) {
-			// Ownership was already transferred or expired. This manager has
-			// no authority to release the newer lease.
-			m.closeErr = nil
-		}
-		if m.closeErr == nil {
-			m.setOwnerLease(nil)
-		}
-		m.closeErr = errors.Join(errors.Join(closeErrors...), m.closeErr)
-	})
-	return m.closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(errors.Join(closeErrors...), err)
+	}
+
+	lease := m.ownerLeaseSnapshot()
+	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 {
+		return errors.Join(closeErrors...)
+	}
+	releaseErr := storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision)
+	if errors.Is(releaseErr, storage.ErrOwnerConflict) {
+		// Ownership was already transferred or expired. This manager has no
+		// authority to release the newer lease.
+		releaseErr = nil
+	}
+	if releaseErr == nil {
+		m.setOwnerLease(nil)
+	}
+	return errors.Join(errors.Join(closeErrors...), releaseErr)
 }
 
 func (m *Manager) renewOwnerLeaseLoop(ctx context.Context) {

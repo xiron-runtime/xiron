@@ -243,6 +243,8 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	key := protocol.InstanceKey{AssemblyID: "sys_manager_close_drains", Version: "1.0.0", Hash: "manager_close_drains_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_manager_close_drains")
 	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
 	if err != nil {
 		t.Fatalf("create owner manager: %v", err)
@@ -251,11 +253,21 @@ func TestManagerCloseReleasesOwnerLease(t *testing.T) {
 	if lease == nil || lease.Revision == 0 {
 		t.Fatal("manager did not acquire owner lease")
 	}
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil {
+		t.Fatalf("create runtime before manager close: %v", err)
+	}
+	if !created || inst.Status() != StatusRunning {
+		t.Fatalf("instance created=%v status=%s, want running", created, inst.Status())
+	}
 
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer closeCancel()
 	if err := manager.Close(closeCtx); err != nil {
 		t.Fatalf("close manager: %v", err)
+	}
+	if status := inst.Status(); status != StatusStopped {
+		t.Fatalf("instance status after manager close = %s, want stopped", status)
 	}
 
 	next, err := store.AcquireOwnerLease(context.Background(), "next-project-owner", storage.OwnerRoleProject)

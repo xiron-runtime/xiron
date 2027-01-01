@@ -166,8 +166,8 @@ func WithFailureHandler(handler func(*Instance) error) Option {
 	return func(o *options) { o.onFailure = handler }
 }
 
-// WithOwnerConflictHandler registers the manager callback for transaction-level
-// ownership conflicts discovered during instance shutdown.
+// WithOwnerConflictHandler registers the manager callback for store fencing
+// conflicts surfaced by any instance-owned runtime component.
 func WithOwnerConflictHandler(handler func(error)) Option {
 	return func(o *options) { o.onOwnerConflict = handler }
 }
@@ -385,7 +385,7 @@ func New(
 			scheduler.WithOwner(optsApplied.ownerID),
 			scheduler.WithLeaseRevision(optsApplied.leaseRevision),
 		)
-		engineOpts = append(engineOpts, engine.WithTransitionCommitter(store), engine.WithOwner(optsApplied.ownerID), engine.WithLeaseRevision(optsApplied.leaseRevision))
+		engineOpts = append(engineOpts, engine.WithTransitionCommitter(store), engine.WithOwner(optsApplied.ownerID), engine.WithLeaseRevision(optsApplied.leaseRevision), engine.WithOwnerConflictHandler(optsApplied.onOwnerConflict))
 	}
 
 	// The reconciler shares the durable poll cadence and batch from the resolved

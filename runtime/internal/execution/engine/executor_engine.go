@@ -65,6 +65,7 @@ type ExecutorEngine struct {
 	// after the instance stops accepting new work.
 	detachedDrainTimeout time.Duration
 	dispatchLease        time.Duration
+	onOwnerConflict     func(error)
 }
 
 // Option configures a ExecutorEngine at construction time.
@@ -98,6 +99,12 @@ func WithDispatchLease(lease time.Duration) Option {
 			e.dispatchLease = lease
 		}
 	}
+}
+
+// WithOwnerConflictHandler reports authoritative store fencing failures to the owning runtime.
+// The handler must be safe to call from an executor goroutine.
+func WithOwnerConflictHandler(handler func(error)) Option {
+	return func(e *ExecutorEngine) { e.onOwnerConflict = handler }
 }
 
 func WithLeaseRevision(revision uint64) Option {
@@ -558,6 +565,9 @@ func (e *ExecutorEngine) claimDispatch(ctx context.Context, execution *exec.Exec
 			completeErr = fenced.CompleteDispatchIntentFenced(completeCtx, execution.ID, capabilityID, attemptID, claimOwner, e.owner, e.ownerRevision)
 		} else {
 			completeErr = e.committer.CompleteDispatchIntent(completeCtx, execution.ID, capabilityID, attemptID, claimOwner)
+		}
+		if errors.Is(completeErr, storage.ErrOwnerConflict) && e.onOwnerConflict != nil {
+			e.onOwnerConflict(completeErr)
 		}
 		if completeErr != nil {
 			slog.Error("complete dispatch intent",

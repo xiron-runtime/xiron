@@ -11,6 +11,7 @@ import (
 	"github.com/xiron-runtime/xiron/runtime/internal/contracts"
 	"github.com/xiron-runtime/xiron/runtime/internal/event"
 	exec "github.com/xiron-runtime/xiron/runtime/internal/execution"
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 	"github.com/xiron-runtime/xiron/runtime/internal/types"
 	core "github.com/xiron-runtime/xiron/shared/types/core"
 )
@@ -699,5 +700,51 @@ func TestRenewDispatchLeaseStopsInFlightRenewalOnCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("in-flight renewal did not stop after parent cancellation")
+	}
+}
+
+
+// completionConflictCommitter simulates fencing loss at the final dispatch-intent
+// completion write, after capability execution has already returned.
+type completionConflictCommitter struct {
+	*claimCommitter
+}
+
+func (c completionConflictCommitter) CompleteDispatchIntent(context.Context, core.ID, core.ID, core.ID, string) error {
+	return storage.ErrOwnerConflict
+}
+
+func TestDispatchCompletionOwnershipConflictNotifiesRuntime(t *testing.T) {
+	execution, err := exec.NewExecution(claimBlueprint("cap_complete"), core.NewID("corr_"), "inst_complete", "", "", "", "")
+	if err != nil {
+		t.Fatalf("NewExecution: %v", err)
+	}
+	if err := execution.Start(map[string]any{}, 1); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := execution.MarkCapabilityReady("cap_complete", map[string]any{}); err != nil {
+		t.Fatalf("MarkCapabilityReady: %v", err)
+	}
+	attemptID, _ := execution.AttemptIdentity()
+	base := newClaimCommitter()
+	base.allow(execution.ID, "cap_complete", attemptID)
+	conflicts := make(chan error, 1)
+	engineInstance := &ExecutorEngine{
+		committer: completionConflictCommitter{claimCommitter: base},
+		owner: "engine_test",
+		onOwnerConflict: func(err error) { conflicts <- err },
+	}
+	_, complete, claimed, err := engineInstance.claimDispatch(context.Background(), execution, "cap_complete", invocation{})
+	if err != nil || !claimed {
+		t.Fatalf("claimDispatch: claimed=%v err=%v", claimed, err)
+	}
+	complete()
+	select {
+	case err := <-conflicts:
+		if !errors.Is(err, storage.ErrOwnerConflict) {
+			t.Fatalf("callback error = %v, want owner conflict", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dispatch completion fencing failure did not notify runtime")
 	}
 }

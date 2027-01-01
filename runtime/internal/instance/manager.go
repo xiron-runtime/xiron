@@ -791,8 +791,6 @@ func (m *Manager) recoverInstance(
 	return nil
 }
 
-}
-
 // abortRecoveryInstance joins shutdown failures and registers any runtime that
 // did not reach a terminal state. NewManager's failed-startup cleanup can then
 // retry its shutdown and, critically, retain the owner lease if it is still live.
@@ -813,6 +811,7 @@ func (m *Manager) abortRecoveryInstance(inst *Instance, cause error) error {
 		cause = errors.Join(cause, fmt.Errorf("stop recovery instance %s: %w", inst.ID, stopErr))
 	}
 	return cause
+}
 
 func (m *Manager) Get(key protocol.InstanceKey) (*Instance, bool) {
 	m.mu.RLock()

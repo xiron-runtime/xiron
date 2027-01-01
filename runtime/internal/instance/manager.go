@@ -617,6 +617,9 @@ func (m *Manager) Close(ctx context.Context) error {
 
 	lease := m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 {
+		m.mu.Lock()
+		m.closed = true
+		m.mu.Unlock()
 		return errors.Join(closeErrors...)
 	}
 	releaseErr := storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision)

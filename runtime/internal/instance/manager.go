@@ -644,9 +644,24 @@ func (m *Manager) Close(ctx context.Context) error {
 		m.leaseCancel()
 	}
 	if m.leaseDone != nil {
+		done := m.leaseDone
 		select {
-		case <-m.leaseDone:
+		case <-done:
 		case <-ctx.Done():
+			// The cancelled heartbeat must be allowed to exit before a
+			// replacement starts. Defer the restart so Close can return
+			// promptly without leaving the retained lease unrenewed.
+			go func() {
+				<-done
+				m.closeMu.Lock()
+				defer m.closeMu.Unlock()
+				m.mu.RLock()
+				closed := m.closed
+				m.mu.RUnlock()
+				if !closed {
+					m.startOwnerLeaseHeartbeat()
+				}
+			}()
 			return errors.Join(errors.Join(closeErrors...), ctx.Err())
 		}
 	}

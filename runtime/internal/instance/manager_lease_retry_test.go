@@ -2,6 +2,7 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -16,11 +17,25 @@ type releaseFailStore struct {
 	fail bool
 }
 
-func (s *releaseFailStore) ReleaseOwnerLease(ctx context.Context, ownerID string, revision uint64) error {
-	if s.fail {
-		return errInjectedOwnerLeaseRelease
+type releaseFailTx struct {
+	storage.Tx
+	store *releaseFailStore
+}
+
+func (tx *releaseFailTx) Put(ctx context.Context, key string, data []byte) error {
+	if tx.store.fail && key == storage.OwnerLeaseKey {
+		var lease storage.OwnerLeaseModel
+		if err := json.Unmarshal(data, &lease); err == nil && lease.OwnerID == "" {
+			return errInjectedOwnerLeaseRelease
+		}
 	}
-	return s.Store.ReleaseOwnerLease(ctx, ownerID, revision)
+	return tx.Tx.Put(ctx, key, data)
+}
+
+func (s *releaseFailStore) WithTx(ctx context.Context, fn func(storage.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx storage.Tx) error {
+		return fn(&releaseFailTx{Tx: tx, store: s})
+	})
 }
 
 func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
@@ -31,6 +46,10 @@ func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create manager: %v", err)
 	}
+	t.Cleanup(func() {
+		store.fail = false
+		_ = manager.Close(context.Background())
+	})
 	lease := manager.ownerLeaseSnapshot()
 	if lease == nil || lease.Revision == 0 {
 		t.Fatal("manager did not acquire owner lease")

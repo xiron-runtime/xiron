@@ -340,7 +340,7 @@ func (m *Manager) reconcile(ctx context.Context) error {
 				// History-mode restore can write terminal execution transitions.
 				// Its transaction fence is authoritative; propagate the loss to
 				// every runtime rather than returning with the lease cached.
-				m.setOwnerLease(nil)
+				m.invalidateOwnerLeaseIfCurrent(&storage.OwnerLeaseModel{OwnerID: ownerID, Revision: ownerRevision})
 			}
 			return fmt.Errorf("restore instance %s: %w", rec.ID, err)
 		}
@@ -438,7 +438,7 @@ func (m *Manager) recoverExecutions(ctx context.Context) error {
 			if errors.Is(err, storage.ErrOwnerConflict) {
 				// Adoption and scheduler recovery are fenced operations. A
 				// conflict invalidates the manager epoch, not just this instance.
-				m.setOwnerLease(nil)
+				m.invalidateOwnerLeaseIfCurrent(&storage.OwnerLeaseModel{OwnerID: ownerID, Revision: ownerRevision})
 			}
 			return err
 		}
@@ -495,7 +495,7 @@ func (m *Manager) failUnrecoverable(ctx context.Context, store *execution.Execut
 			if errors.Is(err, storage.ErrOwnerConflict) {
 				// The transaction fence is authoritative even if the cached
 				// lease still appears valid. Stop all live runtimes immediately.
-				m.setOwnerLease(nil)
+				m.invalidateOwnerLeaseIfCurrent(&storage.OwnerLeaseModel{OwnerID: ownerID, Revision: revision})
 			}
 			failures = append(failures, fmt.Errorf("persist unrecoverable execution %s: %w", exec.ID, err))
 		}
@@ -1023,7 +1023,7 @@ func (m *Manager) recoverInstance(
 		// starting this instance. Publish the manager-wide ownership transition
 		// as well as failing the unpublished instance; otherwise existing
 		// runtimes could continue until a later heartbeat or fenced write.
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		err := storage.ErrOwnerConflict
 		inst.fail(err)
 		return m.abortRecoveryInstance(inst, fmt.Errorf("publish recovered instance %s: %w", rec.ID, err))
@@ -1303,7 +1303,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		// The cached lease may expire while the assembly is being loaded,
 		// before the heartbeat publishes the loss. Clear it outside m.mu so
 		// ownership callbacks and instance shutdown cannot re-enter this lock.
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		return nil, false, storage.ErrOwnerConflict
 	}
 
@@ -1323,7 +1323,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		execOpt, WithDetachedDrainTimeout(m.detachedDrainTimeout), WithBuiltinPolicy(m.builtinPolicy), WithDurability(m.durability),
 		WithExecutionPolicy(m.executionPolicy),
 		WithOwner(m.ownerID),
-		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance), WithOwnerConflictHandler(func(error) { m.setOwnerLease(nil) }))
+		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance), WithOwnerConflictHandler(func(error) { m.invalidateOwnerLeaseIfCurrent(lease) }))
 	if err != nil {
 		m.mu.Unlock()
 		return nil, false, err

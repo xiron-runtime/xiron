@@ -819,7 +819,10 @@ func (m *Manager) invalidateOwnerLeaseIfCurrent(expected *storage.OwnerLeaseMode
 		m.ownerLeaseMu.Unlock()
 		return false
 	}
-	wasOwner := m.ownerLease.OwnerID == m.ownerID && m.ownerLease.Revision != 0
+	// Match setOwnerLease: any previously cached lease represented an
+	// ownership epoch this manager was operating under, even if the cached
+	// owner identity has since been observed as foreign.
+	wasOwner := m.ownerLease.Revision != 0
 	m.ownerLease = nil
 	m.ownerLeaseMu.Unlock()
 

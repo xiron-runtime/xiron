@@ -1399,9 +1399,10 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		return fmt.Errorf("instance %s not found", id)
 	}
 
+	lease := m.ownerLeaseSnapshot()
 	if err := i.Stop(); err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
-			m.setOwnerLease(nil)
+			m.invalidateOwnerLeaseIfCurrent(lease)
 		}
 		return err
 	}
@@ -1460,9 +1461,10 @@ func (m *Manager) removeInstance(ctx context.Context, inst *Instance, force bool
 			return err
 		}
 	}
+	leaseBeforeStop := m.ownerLeaseSnapshot()
 	if err := inst.Stop(); err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
-			m.setOwnerLease(nil)
+			m.invalidateOwnerLeaseIfCurrent(leaseBeforeStop)
 		}
 		return err
 	}
@@ -1516,7 +1518,7 @@ func (m *Manager) removeInstance(ctx context.Context, inst *Instance, force bool
 		return nil
 	}); err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
-			m.setOwnerLease(nil)
+			m.invalidateOwnerLeaseIfCurrent(&storage.OwnerLeaseModel{OwnerID: ownerID, Revision: ownerRevision})
 		}
 		return err
 	}

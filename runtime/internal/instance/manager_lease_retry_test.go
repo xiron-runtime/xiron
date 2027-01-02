@@ -299,3 +299,28 @@ func TestManagerHeartbeatCannotAdoptDifferentLeaseEpoch(t *testing.T) {
 		t.Fatalf("unexpected lease epoch remained cached: %+v", got)
 	}
 }
+
+
+func TestManagerHeartbeatDoesNotPublishExpiredRenewal(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(ctx) })
+
+	original := manager.ownerLeaseSnapshot()
+	if original == nil {
+		t.Fatal("manager did not acquire owner lease")
+	}
+	expired := *original
+	expired.LeaseExpiresAt = time.Now().Add(-time.Second)
+
+	if continued := manager.replaceOwnerLease(original, &expired); continued {
+		t.Fatal("heartbeat continued after receiving an expired renewal")
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("expired renewal remained cached: %+v", got)
+	}
+}

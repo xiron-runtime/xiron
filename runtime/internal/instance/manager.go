@@ -855,7 +855,10 @@ func (m *Manager) replaceOwnerLease(expected, lease *storage.OwnerLeaseModel) bo
 	}
 	// RenewOwnerLease extends expiry without changing the fencing epoch. A
 	// mismatched response is not authority to adopt another owner/revision.
-	if lease.OwnerID != expected.OwnerID || lease.Revision != expected.Revision {
+	if lease.OwnerID != expected.OwnerID ||
+		lease.Revision != expected.Revision ||
+		lease.Role != expected.Role ||
+		lease.StoreID != expected.StoreID {
 		if m.invalidateOwnerLeaseIfCurrent(expected) {
 			return false
 		}
@@ -869,11 +872,17 @@ func (m *Manager) replaceOwnerLease(expected, lease *storage.OwnerLeaseModel) bo
 		return false
 	}
 	wasOwner := m.ownerLease.OwnerID == m.ownerID && m.ownerLease.Revision != 0
-	copy := *lease
-	m.ownerLease = &copy
-	isOwner := m.ownerLease.OwnerID == m.ownerID &&
-		m.ownerLease.Revision != 0 &&
-		!storage.LeaseExpired(m.ownerLease)
+	isOwner := lease.OwnerID == m.ownerID &&
+		lease.Revision != 0 &&
+		!storage.LeaseExpired(lease)
+	if isOwner {
+		copy := *lease
+		m.ownerLease = &copy
+	} else {
+		// A delayed successful response can already be expired by the time it
+		// returns. Do not retain it as the manager's current lease.
+		m.ownerLease = nil
+	}
 	m.ownerLeaseMu.Unlock()
 
 	if wasOwner && !isOwner {

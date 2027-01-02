@@ -807,3 +807,48 @@ func TestFailedStartupCleanupStopsRecoveredInstancesAndReleasesLease(t *testing.
 		t.Fatalf("successor revision = %d, want greater than %d", next.Revision, lease.Revision)
 	}
 }
+
+
+func TestEnforceOwnerPublishesLocallyDetectedOwnershipLoss(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	key := protocol.InstanceKey{AssemblyID: "sys_enforce_owner_local_loss", Version: "1.0.0", Hash: "enforce_owner_local_loss_hash"}
+	registerRecoveryAssembly(t, store, key, "cap_enforce_owner_local_loss")
+
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := manager.Close(closeCtx); err != nil {
+			t.Errorf("close manager: %v", err)
+		}
+	})
+	inst, created, err := manager.GetOrCreate(ctx, key)
+	if err != nil || !created {
+		t.Fatalf("GetOrCreate created=%v err=%v", created, err)
+	}
+
+	lease := manager.ownerLeaseSnapshot()
+	if lease == nil || lease.Revision == 0 {
+		t.Fatal("manager has no owner lease")
+	}
+	lease.OwnerID = "replacement-owner"
+	manager.ownerLeaseMu.Lock()
+	manager.ownerLease = lease
+	manager.ownerLeaseMu.Unlock()
+
+	if err := manager.enforceOwner(); !errors.Is(err, storage.ErrOwnerConflict) {
+		t.Fatalf("enforceOwner with foreign cached owner = %v, want owner conflict", err)
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("owner lease cache was not cleared after local conflict: %+v", got)
+	}
+	waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed },
+		"live instance was not failed after enforceOwner detected local ownership loss")
+	if _, err := inst.Execute(ctx, map[string]any{"value": "must-not-run"}); err == nil {
+		t.Fatal("instance accepted execution after local ownership loss")
+	}
+}

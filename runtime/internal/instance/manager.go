@@ -869,7 +869,14 @@ func (m *Manager) replaceOwnerLease(expected, lease *storage.OwnerLeaseModel) bo
 // returns ErrOwnerConflict and the caller must not proceed with the mutation.
 func (m *Manager) enforceOwner() error {
 	lease := m.ownerLeaseSnapshot()
-	if lease == nil || m.ownerID != lease.OwnerID || lease.Revision == 0 {
+	if lease == nil {
+		return storage.ErrOwnerConflict
+	}
+	if m.ownerID != lease.OwnerID || lease.Revision == 0 {
+		// A foreign cached owner is already sufficient evidence of ownership
+		// loss. Publish the transition instead of leaving live runtimes active
+		// until a later heartbeat or fenced mutation observes the conflict.
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		return storage.ErrOwnerConflict
 	}
 	if storage.LeaseExpired(lease) {

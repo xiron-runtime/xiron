@@ -750,6 +750,7 @@ func TestFailedStartupCleanupRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	if lease == nil || lease.Revision == 0 {
 		t.Fatal("manager did not acquire owner lease")
 	}
+	oldHeartbeat := manager.leaseDone
 
 	// Model a runtime that has become read-only after startup. Stop must refuse
 	// to mutate it, so failed-startup cleanup must not release its owner lease.
@@ -762,6 +763,9 @@ func TestFailedStartupCleanupRetainsLeaseWhenRuntimeCannotStop(t *testing.T) {
 	}
 	if got := manager.ownerLeaseSnapshot(); got == nil || got.Revision != lease.Revision {
 		t.Fatalf("owner lease after refused stop = %+v, want retained revision %d", got, lease.Revision)
+	}
+	if manager.leaseDone == oldHeartbeat {
+		t.Fatal("cleanup stopped the heartbeat without restarting it for the retained lease")
 	}
 	if _, err := store.AcquireOwnerLease(ctx, "startup-cleanup-blocked-successor", storage.OwnerRoleProject); !errors.Is(err, storage.ErrOwnerConflict) {
 		t.Fatalf("successor lease acquisition error = %v, want owner conflict", err)

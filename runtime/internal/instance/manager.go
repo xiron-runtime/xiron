@@ -760,10 +760,6 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 		return false
 	}
 	lease, err := m.store.RenewOwnerLease(ctx, m.ownerID, m.ownerRole)
-	current := m.ownerLeaseSnapshot()
-	if current == nil || current.OwnerID != previous.OwnerID || current.Revision != previous.Revision {
-		return false
-	}
 	if errors.Is(err, storage.ErrOwnerConflict) || (err == nil && lease == nil) {
 		m.setOwnerLease(nil)
 		slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))
@@ -775,8 +771,39 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 		slog.Warn("could not renew execution owner lease", slog.String("owner_id", m.ownerID), slog.String("error", err.Error()))
 		return true
 	}
-	m.setOwnerLease(lease)
-	return true
+	// Compare and replace under one lock. A separate snapshot check followed
+	// by setOwnerLease would leave a window for invalidation between the two.
+	return m.replaceOwnerLease(previous, lease)
+}
+
+// replaceOwnerLease publishes a heartbeat response only while the cached
+// ownership epoch still matches the one used to start that heartbeat.
+func (m *Manager) replaceOwnerLease(expected, lease *storage.OwnerLeaseModel) bool {
+	if expected == nil || lease == nil {
+		return false
+	}
+	m.ownerLeaseMu.Lock()
+	if m.ownerLease == nil ||
+		m.ownerLease.OwnerID != expected.OwnerID ||
+		m.ownerLease.Revision != expected.Revision {
+		m.ownerLeaseMu.Unlock()
+		return false
+	}
+	wasOwner := m.ownerLease.OwnerID == m.ownerID && m.ownerLease.Revision != 0
+	copy := *lease
+	m.ownerLease = &copy
+	isOwner := m.ownerLease.OwnerID == m.ownerID &&
+		m.ownerLease.Revision != 0 &&
+		!storage.LeaseExpired(m.ownerLease)
+	m.ownerLeaseMu.Unlock()
+
+	if wasOwner && !isOwner {
+		go m.failInstancesOnOwnershipLoss()
+	}
+	if wasOwner != isOwner && m.onOwnerChanged != nil {
+		m.onOwnerChanged(isOwner)
+	}
+	return isOwner
 }
 
 // enforceOwner checks that the current process is the lease owner. If not, it

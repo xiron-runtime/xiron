@@ -853,6 +853,14 @@ func (m *Manager) replaceOwnerLease(expected, lease *storage.OwnerLeaseModel) bo
 	if expected == nil || lease == nil {
 		return false
 	}
+	// RenewOwnerLease extends expiry without changing the fencing epoch. A
+	// mismatched response is not authority to adopt another owner/revision.
+	if lease.OwnerID != expected.OwnerID || lease.Revision != expected.Revision {
+		if m.invalidateOwnerLeaseIfCurrent(expected) {
+			return false
+		}
+		return m.continueOwnerLeaseHeartbeat()
+	}
 	m.ownerLeaseMu.Lock()
 	if m.ownerLease == nil ||
 		m.ownerLease.OwnerID != expected.OwnerID ||

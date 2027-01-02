@@ -274,3 +274,28 @@ func TestStaleHeartbeatResponseInvalidatesExpiredCurrentLease(t *testing.T) {
 		})
 	}
 }
+
+
+func TestManagerHeartbeatCannotAdoptDifferentLeaseEpoch(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(ctx) })
+
+	original := manager.ownerLeaseSnapshot()
+	if original == nil {
+		t.Fatal("manager did not acquire owner lease")
+	}
+	unexpected := *original
+	unexpected.Revision++
+
+	if continued := manager.replaceOwnerLease(original, &unexpected); continued {
+		t.Fatal("heartbeat accepted a response with a different fencing revision")
+	}
+	if got := manager.ownerLeaseSnapshot(); got != nil {
+		t.Fatalf("unexpected lease epoch remained cached: %+v", got)
+	}
+}

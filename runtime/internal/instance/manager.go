@@ -277,10 +277,10 @@ func (m *Manager) cleanupFailedStartup() error {
 		<-m.leaseDone
 	}
 	if unsafeToReleaseLease {
-		// Cleanup could not drain every runtime. Keep renewing the retained
-		// lease; allowing it to expire would permit a successor to start while
-		// this process still has live workers.
-		m.startOwnerLeaseHeartbeat()
+		// NewManager does not return this Manager on startup failure, so there
+		// is no owner available to retry cleanup or stop a restarted heartbeat.
+		// Retain the current lease until its TTL expires; store fencing remains
+		// the safety boundary for any orphaned runtime work.
 		return errors.Join(cleanupErrors...)
 	}
 	lease := m.ownerLeaseSnapshot()
@@ -291,9 +291,6 @@ func (m *Manager) cleanupFailedStartup() error {
 	defer cancel()
 	if err := storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision); err != nil && !errors.Is(err, storage.ErrOwnerConflict) {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("release execution owner lease after startup failure: %w", err))
-		// A transient release error leaves ownership intact. Restore the
-		// heartbeat so the lease remains valid until cleanup can be retried.
-		m.startOwnerLeaseHeartbeat()
 	} else {
 		m.setOwnerLease(nil)
 	}

@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"testing"
 	"sync/atomic"
+	"testing"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
-	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 

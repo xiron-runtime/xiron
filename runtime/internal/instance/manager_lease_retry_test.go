@@ -70,7 +70,7 @@ func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 		t.Fatalf("retained lease is no longer authoritative after failed release: %v", err)
 	}
 
-	store.fail = false
+	store.fail.Store(false)
 	if err := manager.Close(ctx); err != nil {
 		t.Fatalf("retry Close after release recovery: %v", err)
 	}

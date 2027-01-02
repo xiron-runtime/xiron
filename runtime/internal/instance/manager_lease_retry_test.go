@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"sync/atomic"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
@@ -14,7 +15,7 @@ var errInjectedOwnerLeaseRelease = errors.New("injected owner lease release fail
 
 type releaseFailStore struct {
 	storage.Store
-	fail bool
+	fail atomic.Bool
 }
 
 type releaseFailTx struct {
@@ -23,7 +24,7 @@ type releaseFailTx struct {
 }
 
 func (tx *releaseFailTx) Put(ctx context.Context, key string, data []byte) error {
-	if tx.store.fail && key == storage.OwnerLeaseKey {
+	if tx.store.fail.Load() && key == storage.OwnerLeaseKey {
 		var lease storage.OwnerLeaseModel
 		if err := json.Unmarshal(data, &lease); err == nil && lease.OwnerID == "" {
 			return errInjectedOwnerLeaseRelease
@@ -41,13 +42,14 @@ func (s *releaseFailStore) WithTx(ctx context.Context, fn func(storage.Tx) error
 func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 	ctx := context.Background()
 	base := newTestStore(t)
-	store := &releaseFailStore{Store: base, fail: true}
+	store := &releaseFailStore{Store: base}
+	store.fail.Store(true)
 	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
 	if err != nil {
 		t.Fatalf("create manager: %v", err)
 	}
 	t.Cleanup(func() {
-		store.fail = false
+		store.fail.Store(false)
 		_ = manager.Close(context.Background())
 	})
 	lease := manager.ownerLeaseSnapshot()

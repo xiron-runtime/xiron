@@ -10,6 +10,7 @@ import (
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
 	"github.com/xiron-runtime/xiron/shared/types/protocol"
+	shared "github.com/xiron-runtime/xiron/shared/types/core"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 
@@ -243,7 +244,7 @@ func TestStaleHeartbeatResponseInvalidatesExpiredCurrentLease(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = manager.Close(context.Background()) })
 			key := protocol.InstanceKey{AssemblyID: "sys_expired_stale_heartbeat_" + testCase.name, Version: "1.0.0", Hash: "expired_stale_heartbeat_" + testCase.name}
-			registerRecoveryAssembly(t, store, key, "cap_expired_stale_heartbeat_"+testCase.name)
+			registerRecoveryAssembly(t, store, key, shared.ID("cap_expired_stale_heartbeat_"+testCase.name))
 			inst, created, err := manager.GetOrCreate(ctx, key)
 			if err != nil || !created {
 				t.Fatalf("GetOrCreate created=%v err=%v", created, err)

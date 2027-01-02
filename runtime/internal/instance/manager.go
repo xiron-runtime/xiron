@@ -763,9 +763,17 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 	if errors.Is(err, storage.ErrOwnerConflict) || (err == nil && lease == nil) {
 		// A late conflict from an older heartbeat must not invalidate a newer
 		// lease epoch acquired or published while the store call was in flight.
-		m.invalidateOwnerLeaseIfCurrent(previous)
-		slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))
-		return false
+		if m.invalidateOwnerLeaseIfCurrent(previous) {
+			slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))
+			return false
+		}
+		// The conflict belonged to a superseded request. Keep the heartbeat
+		// alive if a newer, still-valid ownership epoch is already published.
+		current := m.ownerLeaseSnapshot()
+		return current != nil &&
+			current.OwnerID == m.ownerID &&
+			current.Revision != 0 &&
+			!storage.LeaseExpired(current)
 	}
 	if err != nil {
 		// Do not keep a heartbeat generation alive after another path has

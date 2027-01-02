@@ -181,8 +181,8 @@ func TestStaleHeartbeatConflictCannotInvalidateNewerLease(t *testing.T) {
 	manager.setOwnerLease(&newer)
 	close(store.release)
 
-	if renewed := <-result; renewed {
-		t.Fatal("stale conflicting heartbeat reported success")
+	if renewed := <-result; !renewed {
+		t.Fatal("stale conflicting heartbeat stopped the newer ownership heartbeat")
 	}
 	got := manager.ownerLeaseSnapshot()
 	if got == nil || got.Revision != newer.Revision || got.OwnerID != newer.OwnerID {

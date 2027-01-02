@@ -364,6 +364,10 @@ func (m *Manager) recoverExecutions(ctx context.Context) error {
 	if err := m.enforceOwner(); err != nil {
 		return fmt.Errorf("recover executions: %w", err)
 	}
+	ownerID, ownerRevision, err := m.ownerFence()
+	if err != nil {
+		return fmt.Errorf("capture recovery owner fence: %w", err)
+	}
 	// Recovery is meaningful only in durable mode. In "none" and "history"
 	// modes restoreInstance has already failed every unfinished execution, so
 	// there is nothing to resume and recovery is deliberately a no-op.

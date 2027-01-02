@@ -216,3 +216,59 @@ func TestStaleRuntimeConflictCallbackCannotInvalidateNewerLease(t *testing.T) {
 		t.Fatalf("stale runtime callback invalidated newer lease: got %+v, want revision %d", got, newLease.Revision)
 	}
 }
+
+
+func TestStaleHeartbeatResponseInvalidatesExpiredCurrentLease(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		err  error
+	}{
+		{name: "conflict", err: storage.ErrOwnerConflict},
+		{name: "transient", err: errors.New("temporary renewal failure")},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			ctx := context.Background()
+			base := newTestStore(t)
+			store := &blockingRenewStore{
+				Store: base,
+				started: make(chan struct{}),
+				release: make(chan struct{}),
+				err: testCase.err,
+			}
+			manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+			if err != nil {
+				t.Fatalf("create manager: %v", err)
+			}
+			t.Cleanup(func() { _ = manager.Close(context.Background()) })
+			key := protocol.InstanceKey{AssemblyID: "sys_expired_stale_heartbeat_" + testCase.name, Version: "1.0.0", Hash: "expired_stale_heartbeat_" + testCase.name}
+			registerRecoveryAssembly(t, store, key, "cap_expired_stale_heartbeat_"+testCase.name)
+			inst, created, err := manager.GetOrCreate(ctx, key)
+			if err != nil || !created {
+				t.Fatalf("GetOrCreate created=%v err=%v", created, err)
+			}
+
+			original := manager.ownerLeaseSnapshot()
+			if original == nil {
+				t.Fatal("manager did not acquire owner lease")
+			}
+			result := make(chan bool, 1)
+			go func() { result <- manager.renewOwnerLease(ctx) }()
+			<-store.started
+
+			expired := *original
+			expired.Revision++
+			expired.LeaseExpiresAt = time.Now().Add(-time.Second)
+			manager.setOwnerLease(&expired)
+			close(store.release)
+
+			if continued := <-result; continued {
+				t.Fatal("heartbeat continued with an expired current lease")
+			}
+			if got := manager.ownerLeaseSnapshot(); got != nil {
+				t.Fatalf("expired current lease remained cached: %+v", got)
+			}
+			waitFor(t, 5*time.Second, func() bool { return inst.Status() == StatusFailed },
+				"live instance was not failed after current lease expiry")
+		})
+	}
+}

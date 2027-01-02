@@ -771,19 +771,13 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 			slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))
 			return false
 		}
-		// The conflict belonged to a superseded request. Keep the heartbeat
-		// alive if a newer, still-valid ownership epoch is already published.
-		current := m.ownerLeaseSnapshot()
-		return current != nil &&
-			current.OwnerID == m.ownerID &&
-			current.Revision != 0 &&
-			!storage.LeaseExpired(current)
+		// The conflict belonged to a superseded request. Continue only while
+		// the currently published epoch is still usable; otherwise publish
+		// ownership loss for that exact epoch as well.
+		return m.continueOwnerLeaseHeartbeat()
 	}
 	if err != nil {
-		// Do not keep a heartbeat generation alive after another path has
-		// invalidated or replaced the ownership epoch.
-		current := m.ownerLeaseSnapshot()
-		if current == nil || current.OwnerID != previous.OwnerID || current.Revision != previous.Revision {
+		if !m.continueOwnerLeaseHeartbeat() {
 			return false
 		}
 		// A transient store error is logged and retried on the next tick.
@@ -797,7 +791,25 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 }
 
 
- // ownerConflictHandler binds a runtime's asynchronous conflict callback to
+// continueOwnerLeaseHeartbeat verifies the currently published epoch after a
+// stale heartbeat response. A newer valid epoch keeps the loop alive; a
+// missing, foreign, or expired epoch is invalidated and fails live runtimes.
+func (m *Manager) continueOwnerLeaseHeartbeat() bool {
+	current := m.ownerLeaseSnapshot()
+	if current == nil {
+		return false
+	}
+	if current.OwnerID == m.ownerID &&
+		current.Revision != 0 &&
+		!storage.LeaseExpired(current) {
+		return true
+	}
+	m.invalidateOwnerLeaseIfCurrent(current)
+	return false
+}
+
+
+// ownerConflictHandler binds a runtime's asynchronous conflict callback to
 // the exact lease epoch under which that runtime was created.
 func (m *Manager) ownerConflictHandler(lease *storage.OwnerLeaseModel) func(error) {
 	expected := *lease

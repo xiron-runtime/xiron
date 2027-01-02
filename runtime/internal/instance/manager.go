@@ -966,7 +966,7 @@ func (m *Manager) recoverInstance(
 		WithOwner(m.ownerID),
 		WithLeaseRevision(lease.Revision),
 		WithFailureHandler(m.persistFailedInstance),
-		WithOwnerConflictHandler(func(error) { m.setOwnerLease(nil) }),
+		WithOwnerConflictHandler(func(error) { m.invalidateOwnerLeaseIfCurrent(lease) }),
 	)
 	if err != nil {
 		return fmt.Errorf("create recovery instance %s: %w", rec.ID, err)

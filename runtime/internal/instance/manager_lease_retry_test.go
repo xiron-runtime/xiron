@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
-	"github.com/xiron-runtime/xiron/runtime/internal/protocol"
+	"github.com/xiron-runtime/xiron/shared/types/protocol"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 

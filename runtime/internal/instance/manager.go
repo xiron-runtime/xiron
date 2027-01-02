@@ -292,7 +292,7 @@ func (m *Manager) cleanupFailedStartup() error {
 	if err := storage.ReleaseOwnerLease(m.store, ctx, m.ownerID, lease.Revision); err != nil && !errors.Is(err, storage.ErrOwnerConflict) {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("release execution owner lease after startup failure: %w", err))
 	} else {
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 	}
 	return errors.Join(cleanupErrors...)
 }
@@ -694,7 +694,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		releaseErr = nil
 	}
 	if releaseErr == nil {
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		m.mu.Lock()
 		m.closed = true
 		m.mu.Unlock()
@@ -958,7 +958,7 @@ func (m *Manager) recoverInstance(
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
 		// Ownership can expire between enforceOwner and this snapshot. Publish
 		// that local loss before returning from recovery admission.
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		return storage.ErrOwnerConflict
 	}
 	execOpt, err := withExecutors(reg)

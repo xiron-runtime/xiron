@@ -857,7 +857,7 @@ func (m *Manager) enforceOwner() error {
 		return storage.ErrOwnerConflict
 	}
 	if storage.LeaseExpired(lease) {
-		m.setOwnerLease(nil)
+		m.invalidateOwnerLeaseIfCurrent(lease)
 		return storage.ErrOwnerConflict
 	}
 	// The cached expiry is only a fast local guard. The store is authoritative:
@@ -865,7 +865,7 @@ func (m *Manager) enforceOwner() error {
 	// heartbeat, so every manager mutation rechecks the current fencing epoch.
 	if err := m.store.ClaimFencing(m.parent, m.ownerID, lease.Revision); err != nil {
 		if errors.Is(err, storage.ErrOwnerConflict) {
-			m.setOwnerLease(nil)
+			m.invalidateOwnerLeaseIfCurrent(lease)
 		}
 		return err
 	}
@@ -880,7 +880,9 @@ func (m *Manager) ownerFence() (string, uint64, error) {
 		// A locally invalid lease is already sufficient evidence that this
 		// manager must stop its live runtimes. Do not wait for a store mutation
 		// or the next heartbeat to publish the ownership transition.
-		m.setOwnerLease(nil)
+		if lease != nil {
+			m.invalidateOwnerLeaseIfCurrent(lease)
+		}
 		return "", 0, storage.ErrOwnerConflict
 	}
 	return m.ownerID, lease.Revision, nil
@@ -894,10 +896,9 @@ func (m *Manager) saveMetadata(ctx context.Context, rec metadata) error {
 	}
 	err = m.metadata.SaveFenced(ctx, rec, ownerID, revision)
 	if errors.Is(err, storage.ErrOwnerConflict) {
-		// The transaction-level fence is authoritative even when the cached
-		// lease still appears valid. Publish the loss locally so every live
-		// instance is stopped instead of waiting for the next heartbeat.
-		m.setOwnerLease(nil)
+		// Scope the store conflict to the exact fencing revision used by this
+		// write; a newer cached epoch must not be invalidated by a late result.
+		m.invalidateOwnerLeaseIfCurrent(&storage.OwnerLeaseModel{OwnerID: ownerID, Revision: revision})
 	}
 	return err
 }

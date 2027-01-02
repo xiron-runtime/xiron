@@ -80,7 +80,8 @@ func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 }
 
 func TestManagerHeartbeatStartIsIdempotentWhileRunning(t *testing.T) {
-	manager, err := NewManager(context.Background(), 1, 0, newTestStore(t), nil, WithDurability(DurabilityDurable))
+	store := newTestStore(t)
+	manager, err := NewManager(context.Background(), 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
 	if err != nil {
 		t.Fatalf("create manager: %v", err)
 	}

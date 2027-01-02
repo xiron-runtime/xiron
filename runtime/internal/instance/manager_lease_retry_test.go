@@ -9,6 +9,7 @@ import (
 
 	"github.com/xiron-runtime/xiron/runtime/internal/assembly"
 	"github.com/xiron-runtime/xiron/runtime/internal/storage"
+	"github.com/xiron-runtime/xiron/runtime/internal/storage"
 )
 
 var errInjectedOwnerLeaseRelease = errors.New("injected owner lease release failure")
@@ -94,5 +95,54 @@ func TestManagerHeartbeatStartIsIdempotentWhileRunning(t *testing.T) {
 	manager.startOwnerLeaseHeartbeat()
 	if manager.leaseDone != generation {
 		t.Fatal("starting heartbeat twice replaced an active generation")
+	}
+}
+
+
+type blockingRenewStore struct {
+	storage.Store
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingRenewStore) RenewOwnerLease(ctx context.Context, ownerID string, role storage.OwnerRole) (*storage.OwnerLeaseModel, error) {
+	close(s.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.release:
+		return s.Store.RenewOwnerLease(ctx, ownerID, role)
+	}
+}
+
+func TestManagerStaleHeartbeatCannotRestoreInvalidatedLease(t *testing.T) {
+	ctx := context.Background()
+	base := newTestStore(t)
+	store := &blockingRenewStore{
+		Store: base,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+
+	result := make(chan bool, 1)
+	go func() { result <- manager.renewOwnerLease(ctx) }()
+	<-store.started
+
+	// Simulate a transaction-level fencing conflict while the heartbeat's
+	// store renewal is still in flight. The late renewal response belongs to
+	// the pre-invalidation epoch and must be discarded.
+	manager.setOwnerLease(nil)
+	close(store.release)
+
+	if renewed := <-result; renewed {
+		t.Fatal("stale heartbeat reported success after ownership invalidation")
+	}
+	if lease := manager.ownerLeaseSnapshot(); lease != nil {
+		t.Fatalf("stale heartbeat restored invalidated owner lease: %+v", lease)
 	}
 }

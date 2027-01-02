@@ -752,7 +752,18 @@ func (m *Manager) renewOwnerLeaseLoop(ctx context.Context) {
 // Keeping one renewal step separate makes lease renewal and fencing-loss
 // behavior directly testable without sleeping for a full heartbeat interval.
 func (m *Manager) renewOwnerLease(ctx context.Context) bool {
+	// Capture the ownership epoch before the store call. A concurrent fenced
+	// mutation can invalidate the cached lease while renewal is in flight; a
+	// renewal that started in the old epoch must never resurrect that lease.
+	previous := m.ownerLeaseSnapshot()
+	if previous == nil || previous.OwnerID != m.ownerID || previous.Revision == 0 {
+		return false
+	}
 	lease, err := m.store.RenewOwnerLease(ctx, m.ownerID, m.ownerRole)
+	current := m.ownerLeaseSnapshot()
+	if current == nil || current.OwnerID != previous.OwnerID || current.Revision != previous.Revision {
+		return false
+	}
 	if errors.Is(err, storage.ErrOwnerConflict) || (err == nil && lease == nil) {
 		m.setOwnerLease(nil)
 		slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))

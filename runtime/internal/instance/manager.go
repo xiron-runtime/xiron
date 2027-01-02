@@ -707,6 +707,16 @@ func (m *Manager) Close(ctx context.Context) error {
 // Callers serialize lifecycle changes with closeMu and only restart while the
 // cached lease still belongs to this manager.
 func (m *Manager) startOwnerLeaseHeartbeat() {
+	// Close retries and a deferred cancellation restart can converge here.
+	// Never create overlapping renewal loops for the same manager.
+	if m.leaseDone != nil {
+		select {
+		case <-m.leaseDone:
+			// The previous generation has exited; a replacement is safe.
+		default:
+			return
+		}
+	}
 	lease := m.ownerLeaseSnapshot()
 	if lease == nil || lease.OwnerID != m.ownerID || lease.Revision == 0 || storage.LeaseExpired(lease) {
 		return

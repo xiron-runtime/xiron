@@ -78,3 +78,20 @@ func TestManagerCloseRestartsHeartbeatAfterLeaseReleaseFailure(t *testing.T) {
 		t.Fatalf("owner lease after successful retry = %+v, want nil", got)
 	}
 }
+
+func TestManagerHeartbeatStartIsIdempotentWhileRunning(t *testing.T) {
+	manager, err := NewManager(context.Background(), 1, 0, newTestStore(t), nil, WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+
+	generation := manager.leaseDone
+	if generation == nil {
+		t.Fatal("manager did not start owner heartbeat")
+	}
+	manager.startOwnerLeaseHeartbeat()
+	if manager.leaseDone != generation {
+		t.Fatal("starting heartbeat twice replaced an active generation")
+	}
+}

@@ -797,7 +797,16 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 }
 
 
- // invalidateOwnerLeaseIfCurrent clears ownership only if the lease still
+ // ownerConflictHandler binds a runtime's asynchronous conflict callback to
+// the exact lease epoch under which that runtime was created.
+func (m *Manager) ownerConflictHandler(lease *storage.OwnerLeaseModel) func(error) {
+	expected := *lease
+	return func(error) {
+		m.invalidateOwnerLeaseIfCurrent(&expected)
+	}
+}
+
+// invalidateOwnerLeaseIfCurrent clears ownership only if the lease still
 // matches the epoch whose operation reported a fencing conflict.
 func (m *Manager) invalidateOwnerLeaseIfCurrent(expected *storage.OwnerLeaseModel) bool {
 	if expected == nil {
@@ -971,7 +980,7 @@ func (m *Manager) recoverInstance(
 		WithOwner(m.ownerID),
 		WithLeaseRevision(lease.Revision),
 		WithFailureHandler(m.persistFailedInstance),
-		WithOwnerConflictHandler(func(error) { m.invalidateOwnerLeaseIfCurrent(lease) }),
+		WithOwnerConflictHandler(m.ownerConflictHandler(lease)),
 	)
 	if err != nil {
 		return fmt.Errorf("create recovery instance %s: %w", rec.ID, err)
@@ -1327,7 +1336,7 @@ func (m *Manager) GetOrCreate(ctx context.Context, key protocol.InstanceKey) (*I
 		execOpt, WithDetachedDrainTimeout(m.detachedDrainTimeout), WithBuiltinPolicy(m.builtinPolicy), WithDurability(m.durability),
 		WithExecutionPolicy(m.executionPolicy),
 		WithOwner(m.ownerID),
-		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance), WithOwnerConflictHandler(func(error) { m.invalidateOwnerLeaseIfCurrent(lease) }))
+		WithLeaseRevision(lease.Revision), WithFailureHandler(m.persistFailedInstance), WithOwnerConflictHandler(m.ownerConflictHandler(lease)))
 	if err != nil {
 		m.mu.Unlock()
 		return nil, false, err

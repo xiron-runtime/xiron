@@ -189,3 +189,30 @@ func TestStaleHeartbeatConflictCannotInvalidateNewerLease(t *testing.T) {
 		t.Fatalf("stale conflict invalidated newer lease: got %+v, want revision %d", got, newer.Revision)
 	}
 }
+
+
+func TestStaleRuntimeConflictCallbackCannotInvalidateNewerLease(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(ctx) })
+
+	oldLease := manager.ownerLeaseSnapshot()
+	if oldLease == nil {
+		t.Fatal("manager did not acquire owner lease")
+	}
+	onConflict := manager.ownerConflictHandler(oldLease)
+
+	newLease := *oldLease
+	newLease.Revision++
+	manager.setOwnerLease(&newLease)
+	onConflict(storage.ErrOwnerConflict)
+
+	got := manager.ownerLeaseSnapshot()
+	if got == nil || got.OwnerID != newLease.OwnerID || got.Revision != newLease.Revision {
+		t.Fatalf("stale runtime callback invalidated newer lease: got %+v, want revision %d", got, newLease.Revision)
+	}
+}

@@ -102,6 +102,7 @@ type blockingRenewStore struct {
 	storage.Store
 	started chan struct{}
 	release chan struct{}
+	err error
 }
 
 func (s *blockingRenewStore) RenewOwnerLease(ctx context.Context, ownerID string, role storage.OwnerRole) (*storage.OwnerLeaseModel, error) {
@@ -110,6 +111,9 @@ func (s *blockingRenewStore) RenewOwnerLease(ctx context.Context, ownerID string
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.release:
+		if s.err != nil {
+			return nil, s.err
+		}
 		return s.Store.RenewOwnerLease(ctx, ownerID, role)
 	}
 }
@@ -143,5 +147,45 @@ func TestManagerStaleHeartbeatCannotRestoreInvalidatedLease(t *testing.T) {
 	}
 	if lease := manager.ownerLeaseSnapshot(); lease != nil {
 		t.Fatalf("stale heartbeat restored invalidated owner lease: %+v", lease)
+	}
+}
+
+
+func TestStaleHeartbeatConflictCannotInvalidateNewerLease(t *testing.T) {
+	ctx := context.Background()
+	base := newTestStore(t)
+	store := &blockingRenewStore{
+		Store: base,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		err: storage.ErrOwnerConflict,
+	}
+	manager, err := NewManager(ctx, 1, 0, store, assembly.NewRepository(store), WithDurability(DurabilityDurable))
+	if err != nil {
+		t.Fatalf("create manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+
+	original := manager.ownerLeaseSnapshot()
+	if original == nil {
+		t.Fatal("manager did not acquire owner lease")
+	}
+	result := make(chan bool, 1)
+	go func() { result <- manager.renewOwnerLease(ctx) }()
+	<-store.started
+
+	// Publish a newer lease epoch while the old heartbeat is blocked. The
+	// delayed conflict must be scoped to the epoch that issued the request.
+	newer := *original
+	newer.Revision++
+	manager.setOwnerLease(&newer)
+	close(store.release)
+
+	if renewed := <-result; renewed {
+		t.Fatal("stale conflicting heartbeat reported success")
+	}
+	got := manager.ownerLeaseSnapshot()
+	if got == nil || got.Revision != newer.Revision || got.OwnerID != newer.OwnerID {
+		t.Fatalf("stale conflict invalidated newer lease: got %+v, want revision %d", got, newer.Revision)
 	}
 }

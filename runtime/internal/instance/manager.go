@@ -761,11 +761,19 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 	}
 	lease, err := m.store.RenewOwnerLease(ctx, m.ownerID, m.ownerRole)
 	if errors.Is(err, storage.ErrOwnerConflict) || (err == nil && lease == nil) {
-		m.setOwnerLease(nil)
+		// A late conflict from an older heartbeat must not invalidate a newer
+		// lease epoch acquired or published while the store call was in flight.
+		m.invalidateOwnerLeaseIfCurrent(previous)
 		slog.Error("execution owner lease lost; manager is now read-only", slog.String("owner_id", m.ownerID))
 		return false
 	}
 	if err != nil {
+		// Do not keep a heartbeat generation alive after another path has
+		// invalidated or replaced the ownership epoch.
+		current := m.ownerLeaseSnapshot()
+		if current == nil || current.OwnerID != previous.OwnerID || current.Revision != previous.Revision {
+			return false
+		}
 		// A transient store error is logged and retried on the next tick.
 		// Durable writes remain protected by store-side fencing.
 		slog.Warn("could not renew execution owner lease", slog.String("owner_id", m.ownerID), slog.String("error", err.Error()))
@@ -774,6 +782,33 @@ func (m *Manager) renewOwnerLease(ctx context.Context) bool {
 	// Compare and replace under one lock. A separate snapshot check followed
 	// by setOwnerLease would leave a window for invalidation between the two.
 	return m.replaceOwnerLease(previous, lease)
+}
+
+
+ // invalidateOwnerLeaseIfCurrent clears ownership only if the lease still
+// matches the epoch whose operation reported a fencing conflict.
+func (m *Manager) invalidateOwnerLeaseIfCurrent(expected *storage.OwnerLeaseModel) bool {
+	if expected == nil {
+		return false
+	}
+	m.ownerLeaseMu.Lock()
+	if m.ownerLease == nil ||
+		m.ownerLease.OwnerID != expected.OwnerID ||
+		m.ownerLease.Revision != expected.Revision {
+		m.ownerLeaseMu.Unlock()
+		return false
+	}
+	wasOwner := m.ownerLease.OwnerID == m.ownerID && m.ownerLease.Revision != 0
+	m.ownerLease = nil
+	m.ownerLeaseMu.Unlock()
+
+	if wasOwner {
+		go m.failInstancesOnOwnershipLoss()
+	}
+	if wasOwner && m.onOwnerChanged != nil {
+		m.onOwnerChanged(false)
+	}
+	return wasOwner
 }
 
 // replaceOwnerLease publishes a heartbeat response only while the cached
